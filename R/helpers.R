@@ -1858,8 +1858,8 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
   }
 
   drug_classes <- collapse_unique(
-    drug_class$drug_class[
-      drug_class$drug %in% observed_drugs
+    amRdata::drug_class$drug_class[
+      amRdata::drug_class$drug %in% observed_drugs
     ]
   )
 

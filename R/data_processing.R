@@ -3157,7 +3157,7 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
   DBI::dbWriteTable(con, "genome_file_qc", cohort$audit, overwrite = TRUE)
   # Only entries with a country code (short_name) are kept; any other raw entry
   # fails the join below and gets NA for its country.
-  clean_countries <- cleaned_bvbrc_countries |>
+  clean_countries <- amRdata::cleaned_bvbrc_countries |>
     dplyr::filter(!is.na(.data$short_name)) |>
     dplyr::select("raw_entry", "clean_name", "short_name") |>
     dplyr::distinct()
@@ -3175,11 +3175,11 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
       "genome.isolation_country", "genome.host_common_name",
       "genome.isolation_source", "genome.species"
     ) |>
-    dplyr::left_join(clean_drug, by = c("genome_drug.antibiotic" = "original_drug")) |>
+    dplyr::left_join(amRdata::clean_drug, by = c("genome_drug.antibiotic" = "original_drug")) |>
     dplyr::filter(!is.na(cleaned_drug)) |>
-    dplyr::left_join(drug_class, by = c("cleaned_drug" = "drug")) |>
-    dplyr::left_join(drug_abbr, by = c("cleaned_drug" = "drug")) |>
-    dplyr::left_join(class_abbr, by = "drug_class") |>
+    dplyr::left_join(amRdata::drug_class, by = c("cleaned_drug" = "drug")) |>
+    dplyr::left_join(amRdata::drug_abbr, by = c("cleaned_drug" = "drug")) |>
+    dplyr::left_join(amRdata::class_abbr, by = "drug_class") |>
     dplyr::filter(genome_drug.resistant_phenotype %in% c("Resistant", "Susceptible")) |>
     DBI::dbWriteTable(conn = con, name = "filtered_metadata", overwrite = TRUE)
 
