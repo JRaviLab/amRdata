@@ -3122,39 +3122,7 @@ HMMER2duckdb <- function(duckdb_path,
   list(genomes = cohort, audit = audit)
 }
 
-#' Clean BV-BRC metadata, then save as Parquet files
-#'
-#' @param duckdb_path Path to the **per-selection DuckDB** produced by
-#'   [prepareGenomes()] (e.g., `"data/<Bug>/<Abbrev>.duckdb"`). This DB must
-#'   already contain the tables written by [prepareGenomes()] and the upstream
-#'   genome-processing steps.
-#' @details
-#' Analysis metadata and `selected_genomes.parquet` include only selected genomes
-#' present in the complete input-file index. `genome_file_qc.parquet` records
-#' selected genomes omitted by this check. Original retrieval metadata are retained.
-#' @param path the path to working directory
-#' @param evidence_mode Character or `NULL`. Which AMR evidence to keep:
-#'   `"lab_only"`, `"lab_or_comp"`, `"comp_only"`, or `"any"`. If `NULL`
-#'   (default), uses the mode recorded by [prepareGenomes()] in the dataset
-#'   manifest, or `"lab_only"` if none is recorded. An explicit value that
-#'   disagrees with the manifest is an error.
-#'
-#' @export
-cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
-  duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  evidence_mode <- .amr_resolve_evidence_mode(duckdb_path, evidence_mode)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
-  if (is.null(path)) {
-    path <- paths$orb
-  }
-
-  dir.create(path, recursive = TRUE, showWarnings = FALSE)
-  path <- normalizePath(path, mustWork = TRUE)
-
-  con <- DBI::dbConnect(duckdb::duckdb(), duckdb_path)
-  on.exit(try(DBI::dbDisconnect(con), silent = TRUE), add = TRUE)
-  cohort <- .readIndexedGenomeCohort(con)
-  DBI::dbWriteTable(con, "genome_file_qc", cohort$audit, overwrite = TRUE)
+.cleanORBMetadata <- function(con, genomes, evidence_mode) {
   # Only entries with a country code (short_name) are kept; any other raw entry
   # fails the join below and gets NA for its country.
   clean_countries <- amRdata::cleaned_bvbrc_countries |>
@@ -3162,7 +3130,7 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
     dplyr::select("raw_entry", "clean_name", "short_name") |>
     dplyr::distinct()
 
-  cohort$genomes |>
+  genomes |>
     dplyr::rename("genome.genome_id" = "genome_id") |>
     dplyr::left_join(dplyr::tbl(con, "metadata") |>
       tibble::as_tibble(), by = dplyr::join_by("genome.genome_id" == "genome_drug.genome_id")) |>
@@ -3243,6 +3211,42 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
       )
     )) |>
     DBI::dbWriteTable(conn = con, name = "cleaned_metadata", overwrite = TRUE)
+}
+
+#' Clean BV-BRC metadata, then save as Parquet files
+#'
+#' @param duckdb_path Path to the **per-selection DuckDB** produced by
+#'   [prepareGenomes()] (e.g., `"data/<Bug>/<Abbrev>.duckdb"`). This DB must
+#'   already contain the tables written by [prepareGenomes()] and the upstream
+#'   genome-processing steps.
+#' @details
+#' Analysis metadata and `selected_genomes.parquet` include only selected genomes
+#' present in the complete input-file index. `genome_file_qc.parquet` records
+#' selected genomes omitted by this check. Original retrieval metadata are retained.
+#' @param path the path to working directory
+#' @param evidence_mode Character or `NULL`. Which AMR evidence to keep:
+#'   `"lab_only"`, `"lab_or_comp"`, `"comp_only"`, or `"any"`. If `NULL`
+#'   (default), uses the mode recorded by [prepareGenomes()] in the dataset
+#'   manifest, or `"lab_only"` if none is recorded. An explicit value that
+#'   disagrees with the manifest is an error.
+#'
+#' @export
+cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
+  duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
+  evidence_mode <- .amr_resolve_evidence_mode(duckdb_path, evidence_mode)
+  paths <- .amr_paths_from_duckdb(duckdb_path)
+  if (is.null(path)) {
+    path <- paths$orb
+  }
+
+  dir.create(path, recursive = TRUE, showWarnings = FALSE)
+  path <- normalizePath(path, mustWork = TRUE)
+
+  con <- DBI::dbConnect(duckdb::duckdb(), duckdb_path)
+  on.exit(try(DBI::dbDisconnect(con), silent = TRUE), add = TRUE)
+  cohort <- .readIndexedGenomeCohort(con)
+  DBI::dbWriteTable(con, "genome_file_qc", cohort$audit, overwrite = TRUE)
+  .cleanORBMetadata(con, cohort$genomes, evidence_mode)
 
   # Final metadata Parquets
   metadata_parquet <- file.path(path, "metadata.parquet")
