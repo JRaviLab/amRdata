@@ -344,7 +344,7 @@
 
   raw_data <- .runContainerCommand(container_config, args = c(
     "run", "--rm", image, "p3-all-genomes",
-    "--in", "superkingdom,Bacteria", "--eq", "genome_quality,Good",
+    "--in", "superkingdom,Bacteria",
     "--in", "genome_status,WGS,Complete", "--attr",
     paste0("genome_id,genome_name,genome_quality,genome_status,",
            "taxon_id,species,strain,_version_,",
@@ -938,7 +938,6 @@
        \"genome.strain\"      AS strain
      FROM bvbrc_bac_data
      WHERE \"genome.taxon_id\" IN (%s)
-       AND \"genome.genome_quality\" = 'Good'
        AND \"genome.genome_status\"  IN ('WGS','Complete')",
     taxon_list_sql
   )
@@ -1627,7 +1626,6 @@ retrieveMetadata <- function(user_bacs,
         stop("No data available in 'genome_data'.")
       }
       gd <- tibble::as_tibble(gd) |>
-        dplyr::filter(`genome.genome_quality` == "Good") |>
         dplyr::distinct(`genome.genome_id`)
       # Keep BV-BRC column name
       DBI::dbWriteTable(con, "filtered", gd, overwrite = TRUE)
@@ -1648,7 +1646,6 @@ retrieveMetadata <- function(user_bacs,
     md <- .amr_filter_evidence(tibble::as_tibble(md), evidence_mode)
 
     md <- md |>
-      dplyr::filter(`genome.genome_quality` == "Good") |>
       dplyr::filter(`genome_drug.resistant_phenotype` %in% c("Resistant", "Susceptible", "Intermediate")) |>
       dplyr::distinct(`genome.genome_id`) # keep BV-BRC column name
 

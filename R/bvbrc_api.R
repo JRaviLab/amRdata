@@ -175,7 +175,7 @@
 # to Good-quality WGS/Complete genome IDs, and write the `bac_data` table (used by
 # retrieveMetadata()'s summary). Uses the Data API instead of the Docker-built
 # cache, so retrieveMetadata(metadata_method = "api") needs no Docker.
-.resolveGenomeIDsApi <- function(base_dir = ".", user_bacs, 
+.resolveGenomeIDsApi <- function(base_dir = ".", user_bacs,
                                  num_workers = 8L, verbose = TRUE,
                                  write_bac_data = TRUE) {
   sel <- "genome_name,taxon_id,species,strain"
@@ -191,7 +191,7 @@
       }
 
       filt <- sprintf(
-        "and(%s,eq(genome_quality,Good),in(genome_status,(WGS,Complete)))",
+        "and(%s,in(genome_status,(WGS,Complete)))",
         key_filter
       )
 
