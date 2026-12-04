@@ -566,7 +566,9 @@ if (!is.null(status) && status != 0L) {
       "CREATE OR REPLACE TEMP VIEW panaroo_gpa AS ",
       "SELECT * FROM read_csv(", gpa_sql, ", ",
       "header=true, delim=',', quote='\"', escape='\"', ",
-      "all_varchar=true, nullstr='', parallel=true)"
+      "all_varchar=true, nullstr='', parallel=true, ",
+      # Very large bugs can push over DuckDB's default 2 MB line limit
+      "max_line_size=16777216, buffer_size=67108864)"
     )
   )
 
