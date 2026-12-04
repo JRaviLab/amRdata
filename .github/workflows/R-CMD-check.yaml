@@ -46,6 +46,9 @@ jobs:
           extra-packages: any::rcmdcheck
           needs: check
 
+      - name: Check drug package data matches source tables
+        run: Rscript data_raw/check_data.R
+
       - uses: r-lib/actions/check-r-package@v2
         with:
           upload-snapshots: true
