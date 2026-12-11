@@ -2008,17 +2008,19 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     ))
   }
 
-  # Run Git through system commands
+  # If a data directory is outside a Git checkout, handle failures quietly
   run_git <- function(args) {
-    tryCatch(
-      system2(
+    output <- tryCatch(
+      suppressWarnings(system2(
         git,
         args = args,
         stdout = TRUE,
         stderr = FALSE
-      ),
+      )),
       error = function(e) character()
     )
+    if (!is.null(attr(output, "status"))) return(character())
+    output
   }
 
   inside <- run_git(c("-C", shQuote(base_dir), "rev-parse", "--is-inside-work-tree"))
@@ -2041,6 +2043,26 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     branch = if (length(branch)) trimws(branch[[1]]) else NA_character_,
     dirty = length(dirty) > 0L
   )
+}
+
+
+# Record the loaded amRdata source independently of the data directory.
+.manifest_amrdata_source <- function(package_path = getNamespaceInfo("amRdata", "path")) {
+  if (!file.exists(file.path(package_path, "Meta", "package.rds"))) {
+    git <- .manifest_git_info(package_path)
+    return(list(
+      type = "checkout",
+      commit = git$commit %||% NA_character_,
+      dirty = git$dirty %||% NA
+    ))
+  }
+
+  # Read install metadata from the library containing the loaded package
+  fields <- c("RemoteSha", "GithubSHA1")
+  metadata <- utils::packageDescription("amRdata", lib.loc = dirname(package_path), fields = fields)
+  candidates <- trimws(as.character(unlist(metadata, use.names = FALSE)))
+  sha <- candidates[!is.na(candidates) & grepl("^[[:xdigit:]]{7,64}$", candidates)]
+  list(type = "installed", build_sha = if (length(sha)) sha[[1L]] else NA_character_)
 }
 
 
@@ -2149,6 +2171,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
       platform = R.version$platform
     ),
     git = .manifest_git_info(base_dir),
+    amRdata_source = .manifest_amrdata_source(),
     packages = .manifest_package_versions(),
     stages = list(),
     events = list()
@@ -2712,6 +2735,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
       platform = R.version$platform
     ),
     git = .manifest_git_info(base_dir),
+    amRdata_source = .manifest_amrdata_source(),
     packages = .manifest_package_versions(),
     stages = list(),
     events = list()
