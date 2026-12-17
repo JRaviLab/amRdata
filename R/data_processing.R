@@ -5221,7 +5221,8 @@ exportProcessedData <- function(duckdb_path = NULL,
 #' Remove local amRdata dataset files
 #'
 #' Removes disposable intermediate files from an amRdata dataset while
-#' retaining the final ORB and any human-readable exports.
+#' retaining the final ORB (`orb/`), amRml's minimal ORB exports
+#' (`orb-exports/`), and human-readable exports (`exports/`).
 #'
 #' If `dataset_path` is not supplied in an interactive session, registered
 #' amRdata dataset manifests are used to identify available datasets. A single
@@ -5238,8 +5239,9 @@ exportProcessedData <- function(duckdb_path = NULL,
 #'   directory, for example `"data/Shigella_flexneri"`. If `NULL`
 #'   interactively, registered dataset manifests are used to select a dataset.
 #' @param complete_remove Logical. If `FALSE` (default), remove only disposable
-#'   build directories and retain `orb/` and `exports/`. If `TRUE`, permanently
-#'   remove the entire validated amRdata dataset directory.
+#'   build directories and retain `orb/`, `orb-exports/`, and `exports/`. If
+#'   `TRUE`, permanently remove the entire validated dataset directory, including
+#'   `orb-exports/`, after you type the dataset directory name to confirm.
 #' @param verbose Logical. Print cleanup messages. Default `TRUE`.
 #'
 #' @return Invisibly returns the removed paths. For a cancelled selection or
@@ -5465,6 +5467,7 @@ removeLocalFiles <- function(
       "hmmer",
       "work",
       "orb",
+      "orb-exports",
       "exports",
       ".DS_Store"
     )
@@ -5743,8 +5746,8 @@ removeLocalFiles <- function(
       "PERMANENT DATASET REMOVAL\n",
       "=========================\n",
       "This will permanently delete the entire amRdata dataset,\n",
-      "including its ORB, Parquet files, manifests, exports, all\n",
-      "genomes, and intermediate build files.\n\n",
+      "including its source ORB, minimal ORB exports (orb-exports/),\n",
+      "other exports, genomes, and intermediate build files.\n\n",
       "Dataset:\n",
       dataset_path,
       "\n\n",
@@ -6059,6 +6062,7 @@ removeLocalFiles <- function(
     purrr::map_dbl(
       c(
         paths$orb,
+        file.path(dataset_path, "orb-exports"),
         paths$exports
       ),
       path_bytes
@@ -6107,8 +6111,9 @@ removeLocalFiles <- function(
     format_bytes(reclaimed_bytes),
     "\n\n",
     "Retained:\n",
-    "  - orb/     final processed amRdata/ML-ready data\n",
-    "  - exports/ user-exported files (e.g., TSVs or Parquets) \n\n",
+    "  - orb/         final processed amRdata/ML-ready data\n",
+    "  - orb-exports/ minimal ORB bundles for amRviz\n",
+    "  - exports/     user-exported files (e.g., TSVs or Parquets)\n\n",
     "Note: these directories may contain useful tool-specific outputs such as\n",
     "Panaroo pangenomes. Copy anything you want to retain before continuing.\n\n",
     "To remove the entire dataset instead, use:\n",

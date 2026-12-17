@@ -12,8 +12,9 @@ directory, for example \code{"data/Shigella_flexneri"}. If \code{NULL}
 interactively, registered dataset manifests are used to select a dataset.}
 
 \item{complete_remove}{Logical. If \code{FALSE} (default), remove only disposable
-build directories and retain \verb{orb/} and \verb{exports/}. If \code{TRUE}, permanently
-remove the entire validated amRdata dataset directory.}
+build directories and retain \verb{orb/}, \verb{orb-exports/}, and \verb{exports/}. If
+\code{TRUE}, permanently remove the entire validated dataset directory, including
+\verb{orb-exports/}, after you type the dataset directory name to confirm.}
 
 \item{verbose}{Logical. Print cleanup messages. Default \code{TRUE}.}
 }
@@ -23,7 +24,8 @@ complete removal, invisibly returns \code{FALSE}.
 }
 \description{
 Removes disposable intermediate files from an amRdata dataset while
-retaining the final ORB and any human-readable exports.
+retaining the final ORB (\verb{orb/}), amRml's minimal ORB exports
+(\verb{orb-exports/}), and human-readable exports (\verb{exports/}).
 }
 \details{
 If \code{dataset_path} is not supplied in an interactive session, registered
