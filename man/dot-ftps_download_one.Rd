@@ -39,8 +39,7 @@ Default: \code{100}.}
 files on both download passes. Default: TRUE.}
 }
 \value{
-\code{TRUE} when all required genome files are complete on disk;
-otherwise \code{FALSE}.
+A list with a logical \code{ok} field and an optional error message.
 }
 \description{
 Downloads the nucleotide FASTA, protein FASTA, and GFF files for one BV-BRC
