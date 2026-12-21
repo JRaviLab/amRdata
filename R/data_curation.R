@@ -105,8 +105,7 @@
 #' @param skip_existing Logical. Reuse complete local files. If FALSE, refresh
 #'   files on both download passes. Default: TRUE.
 #'
-#' @return `TRUE` when all required genome files are complete on disk;
-#'   otherwise `FALSE`.
+#' @return A list with a logical `ok` field and an optional error message.
 #' @keywords internal
 .ftps_download_one <- function(genomeID, out_dir,
                                connect_timeout = 10L,
@@ -134,8 +133,7 @@
       "--max-time", as.character(max_time),
       "--speed-time", as.character(speed_time),
       "--speed-limit", as.character(speed_limit),
-      "--ftp-ssl",
-      "--ftp-pasv", "--disable-epsv", "--ipv4",
+      "--ssl-reqd", "--disable-epsv", "--ipv4",
       "--user", "anonymous:",
       "-o", shQuote(dest_tmp), shQuote(url)
     )
@@ -152,11 +150,20 @@
       }
     } else {
       try(unlink(dest_tmp), silent = TRUE)
-      return(FALSE)
+      detail <- head(grep("^curl: ", res, value = TRUE), 1L)
+      if (length(detail)) {
+        detail <- gsub("[[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+", "[URL]", detail)
+        detail <- gsub(dest_tmp, "[temporary file]", detail, fixed = TRUE)
+        detail <- substr(gsub("[[:cntrl:]]", " ", detail), 1L, 240L)
+      }
+      error <- sprintf("%s (curl exit status %d)", basename(dest), status)
+      if (status == 0L) error <- paste0(error, ". Missing or undersized output file")
+      if (length(detail)) error <- paste0(error, ". ", detail)
+      return(list(ok = FALSE, error = error))
     }
   }
 
-  .is_complete_set(out_dir, genomeID, min_bytes = min_bytes)
+  list(ok = .is_complete_set(out_dir, genomeID, min_bytes = min_bytes))
 }
 
 #' Download BV-BRC genomes using a two-pass FTPS strategy
@@ -220,19 +227,19 @@
   p <- .amr_progressor(
     steps = length(genome_ids),
     progress = progress,
-    label = "Genome downloads",
-    message = "Downloading genomes"
+    label = "Downloading selected genomes",
+    message = "Downloading selected genomes"
   )
 
   p(
     amount = 0,
-    message = "Downloading genomes"
+    message = "Downloading selected genomes"
   )
 
   furrr::future_map(
     genome_ids,
     function(gid) {
-      ok <- .ftps_download_one(
+      result <- .ftps_download_one(
         gid, out_dir,
         connect_timeout = 10L, max_time = 45L,
         speed_time = 30L, speed_limit = 2048L,
@@ -240,10 +247,10 @@
       )
 
       p(
-        message = "Downloading genomes"
+        message = "Downloading selected genomes"
       )
 
-      list(gid = gid, ok = ok)
+      result
     },
     .options = furrr::furrr_options(seed = TRUE)
   )
@@ -277,19 +284,19 @@
   p <- .amr_progressor(
     steps = length(fail_ids),
     progress = progress,
-    label = "Genome download retries",
-    message = "Retrying genomes"
+    label = "Retrying failed genome downloads",
+    message = "Retrying failed genome downloads"
   )
 
   p(
     amount = 0,
-    message = "Retrying genomes"
+    message = "Retrying failed genome downloads"
   )
 
   furrr::future_map(
     fail_ids,
     function(gid) {
-      ok <- .ftps_download_one(
+      result <- .ftps_download_one(
         gid, out_dir,
         connect_timeout = 10L, max_time = 120L,
         speed_time = 30L, speed_limit = 2048L,
@@ -297,10 +304,10 @@
       )
 
       p(
-        message = "Retrying genomes"
+        message = "Retrying failed genome downloads"
       )
 
-      list(gid = gid, ok = ok)
+      result
     },
     .options = furrr::furrr_options(seed = TRUE)
   )
@@ -315,6 +322,11 @@
     log_path = log_file
   )
   if (!is.null(log_file)) {
+    # Prefer an error from the retry pass when any genomes still failed.
+    example <- head(unlist(purrr::map(c(res2, res1), "error"), use.names = FALSE), 1L)
+    if (length(example)) {
+      .amr_status("Example FTPS error for ", example, log_path = log_file)
+    }
     if (length(still_fail)) {
       cat("Fail IDs (excluded): ", paste(head(still_fail, 50), collapse = ", "), "\n",
         file = log_file, append = TRUE
@@ -2041,15 +2053,15 @@ retrieveGenomes <- function(base_dir = ".",
       )
     }
 
-    if (isTRUE(verbose)) {
-      message("Complete file sets for ", length(ok_ids), " genomes (FTP).")
-      if (length(dropped_ids)) {
-        message(
-          length(dropped_ids),
-          " genomes were excluded because BV-BRC did not provide a complete file set."
-        )
-      }
-    }
+    .amr_status(
+      sprintf("FTPS genome summary: attempted=%d, successful=%d, failed=%d",
+        length(ids), length(ok_ids), length(dropped_ids)
+      ),
+      verbose = verbose || length(dropped_ids) > 0L,
+      log_path = ftp_log
+    )
+    if (length(dropped_ids)) message("FTPS diagnostics are in ", ftp_log)
+
     return(.list_complete(genome_path, all_ids))
   }
 
