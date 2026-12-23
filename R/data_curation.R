@@ -2,7 +2,7 @@
 #' parsing. This is used by both the CLI and API metadata download paths when
 #' evaluating which genomes have lab-verified AMR phenotypes.
 #' @keywords internal
-.amr_lab_methods <- function() {
+.getLabMethods <- function() {
   c(
     "Disk diffusion",
     "MIC",
@@ -18,15 +18,15 @@
 
 #' Relabel AMR evidence and keep rows allowed by an evidence mode
 #'
-#' Shared by `.filterGenomes()` and `cleanMetaData()` so genome selection and
+#' Shared by `.filterGenomes()` and `cleanMetadata()` so genome selection and
 #' phenotype cleaning use the same rule. Evidence is first relabeled from the
 #' laboratory typing method, then rows are kept by `evidence_mode`:
 #' `lab_only`, `comp_only`, `lab_or_comp` (lab or comp evidence; if evidence is
 #' NA/blank, a typing method or computational method must be present), or
 #' `any` (no filtering).
 #' @keywords internal
-.amr_filter_evidence <- function(md,
-                                 evidence_mode = c("lab_only", "lab_or_comp", "comp_only", "any")) {
+.filterEvidence <- function(md,
+                            evidence_mode = c("lab_only", "lab_or_comp", "comp_only", "any")) {
   evidence_mode <- match.arg(evidence_mode)
 
   typing <- md[["genome_drug.laboratory_typing_method"]]
@@ -39,7 +39,7 @@
   filled <- function(x) !is.na(x) & nzchar(trimws(x))
 
   md[["genome_drug.evidence"]] <- dplyr::case_when(
-    typing %in% .amr_lab_methods() ~ "Laboratory Method",
+    typing %in% .getLabMethods() ~ "Laboratory Method",
     typing == "Computational Prediction" ~ "Computational Method",
     TRUE ~ md[["genome_drug.evidence"]]
   )
@@ -61,8 +61,8 @@
 
 #' Helps tag genomes with their AMR evidence for parsing
 #' @keywords internal
-.create_amr_tagged_view <- function(con) {
-  lab_methods <- .amr_lab_methods()
+.createAMRTaggedView <- function(con) {
+  lab_methods <- .getLabMethods()
   lab_list_sql <- paste(DBI::dbQuoteString(con, lab_methods), collapse = ", ")
   comp_str_sql <- DBI::dbQuoteString(con, "Computational Method")
 
@@ -105,10 +105,9 @@
 #' @param skip_existing Logical. Reuse complete local files. If FALSE, refresh
 #'   files on both download passes. Default: TRUE.
 #'
-#' @return `TRUE` when all required genome files are complete on disk;
-#'   otherwise `FALSE`.
+#' @return A list with a logical `ok` field and an optional error message.
 #' @keywords internal
-.ftps_download_one <- function(genomeID, out_dir,
+.downloadFTPOne <- function(genomeID, out_dir,
                                connect_timeout = 10L,
                                max_time = 30L,
                                speed_time = 30L,
@@ -134,8 +133,7 @@
       "--max-time", as.character(max_time),
       "--speed-time", as.character(speed_time),
       "--speed-limit", as.character(speed_limit),
-      "--ftp-ssl",
-      "--ftp-pasv", "--disable-epsv", "--ipv4",
+      "--ssl-reqd", "--disable-epsv", "--ipv4",
       "--user", "anonymous:",
       "-o", shQuote(dest_tmp), shQuote(url)
     )
@@ -152,11 +150,20 @@
       }
     } else {
       try(unlink(dest_tmp), silent = TRUE)
-      return(FALSE)
+      detail <- head(grep("^curl: ", res, value = TRUE), 1L)
+      if (length(detail)) {
+        detail <- gsub("[[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+", "[URL]", detail)
+        detail <- gsub(dest_tmp, "[temporary file]", detail, fixed = TRUE)
+        detail <- substr(gsub("[[:cntrl:]]", " ", detail), 1L, 240L)
+      }
+      error <- sprintf("%s (curl exit status %d)", basename(dest), status)
+      if (status == 0L) error <- paste0(error, ". Missing or undersized output file")
+      if (length(detail)) error <- paste0(error, ". ", detail)
+      return(list(ok = FALSE, error = error))
     }
   }
 
-  .is_complete_set(out_dir, genomeID, min_bytes = min_bytes)
+  list(ok = .isCompleteSet(out_dir, genomeID, min_bytes = min_bytes))
 }
 
 #' Download BV-BRC genomes using a two-pass FTPS strategy
@@ -185,7 +192,7 @@
 #' @return Character vector of genome IDs with complete file sets after both
 #'   download passes.
 #' @keywords internal
-.ftps_download_two_pass <- function(genome_ids, out_dir,
+.downloadFTPTwoPass <- function(genome_ids, out_dir,
                                     workers_first = 8L,
                                     workers_second = 8L,
                                     log_file = NULL,
@@ -207,32 +214,32 @@
   old_plan <- future::plan()
   on.exit(future::plan(old_plan), add = TRUE)
 
-  workers_first <- .resolve_workers(requested = workers_first, n_tasks = length(genome_ids))
+  workers_first <- .resolveWorkers(requested = workers_first, n_tasks = length(genome_ids))
 
-  .amr_status(sprintf("FTPS pass 1 (45s timeout; workers=%d)", workers_first),
+  .reportStatus(sprintf("FTPS pass 1 (45s timeout; workers=%d)", workers_first),
     verbose = verbose,
     log_path = log_file
   )
 
-  .amr_set_future_plan(workers_first)
+  .setFuturePlan(workers_first)
 
-  res1 <- .amr_with_progress({
-  p <- .amr_progressor(
+  res1 <- .evalWithProgress({
+  p <- .createProgressor(
     steps = length(genome_ids),
     progress = progress,
-    label = "Genome downloads",
-    message = "Downloading genomes"
+    label = "Downloading selected genomes",
+    message = "Downloading selected genomes"
   )
 
   p(
     amount = 0,
-    message = "Downloading genomes"
+    message = "Downloading selected genomes"
   )
 
   furrr::future_map(
     genome_ids,
     function(gid) {
-      ok <- .ftps_download_one(
+      result <- .downloadFTPOne(
         gid, out_dir,
         connect_timeout = 10L, max_time = 45L,
         speed_time = 30L, speed_limit = 2048L,
@@ -240,10 +247,10 @@
       )
 
       p(
-        message = "Downloading genomes"
+        message = "Downloading selected genomes"
       )
 
-      list(gid = gid, ok = ok)
+      result
     },
     .options = furrr::furrr_options(seed = TRUE)
   )
@@ -253,7 +260,7 @@
   ok_ids_1 <- genome_ids[ok1]
   fail_ids <- genome_ids[!ok1]
 
-  .amr_status(sprintf("Pass 1: ok=%d, fail=%d", length(ok_ids_1), length(fail_ids)),
+  .reportStatus(sprintf("Pass 1: ok=%d, fail=%d", length(ok_ids_1), length(fail_ids)),
     verbose = verbose,
     log_path = log_file
   )
@@ -261,35 +268,35 @@
     return(ok_ids_1)
   }
 
-  workers_second <- .resolve_workers(
+  workers_second <- .resolveWorkers(
     requested = workers_second,
     n_tasks = length(fail_ids)
   )
 
-  .amr_status(sprintf("FTPS pass 2 (120s timeout; workers=%d) for failed genomes", workers_second),
+  .reportStatus(sprintf("FTPS pass 2 (120s timeout; workers=%d) for failed genomes", workers_second),
     verbose = verbose,
     log_path = log_file
   )
 
-  .amr_set_future_plan(workers_second)
+  .setFuturePlan(workers_second)
 
-  res2 <- .amr_with_progress({
-  p <- .amr_progressor(
+  res2 <- .evalWithProgress({
+  p <- .createProgressor(
     steps = length(fail_ids),
     progress = progress,
-    label = "Genome download retries",
-    message = "Retrying genomes"
+    label = "Retrying failed genome downloads",
+    message = "Retrying failed genome downloads"
   )
 
   p(
     amount = 0,
-    message = "Retrying genomes"
+    message = "Retrying failed genome downloads"
   )
 
   furrr::future_map(
     fail_ids,
     function(gid) {
-      ok <- .ftps_download_one(
+      result <- .downloadFTPOne(
         gid, out_dir,
         connect_timeout = 10L, max_time = 120L,
         speed_time = 30L, speed_limit = 2048L,
@@ -297,10 +304,10 @@
       )
 
       p(
-        message = "Retrying genomes"
+        message = "Retrying failed genome downloads"
       )
 
-      list(gid = gid, ok = ok)
+      result
     },
     .options = furrr::furrr_options(seed = TRUE)
   )
@@ -310,11 +317,16 @@
   ok_ids_2 <- fail_ids[ok2]
   still_fail <- setdiff(fail_ids, ok_ids_2)
 
-  .amr_status(sprintf("Pass 2: ok=%d, still_fail=%d", length(ok_ids_2), length(still_fail)),
+  .reportStatus(sprintf("Pass 2: ok=%d, still_fail=%d", length(ok_ids_2), length(still_fail)),
     verbose = verbose,
     log_path = log_file
   )
   if (!is.null(log_file)) {
+    # Prefer an error from the retry pass when any genomes still failed.
+    example <- head(unlist(purrr::map(c(res2, res1), "error"), use.names = FALSE), 1L)
+    if (length(example)) {
+      .reportStatus("Example FTPS error for ", example, log_path = log_file)
+    }
     if (length(still_fail)) {
       cat("Fail IDs (excluded): ", paste(head(still_fail, 50), collapse = ", "), "\n",
         file = log_file, append = TRUE
@@ -335,8 +347,8 @@
 #'
 #' @return A tibble with bacterial genome metadata (BV-BRC column names intact).
 #' @keywords internal
-.fetchBVBRCdata <- function(image = "danylmb/bvbrc:5.3", verbose = TRUE,
-    container_config = .createContainerConfig()) {
+.fetchBVBRCData <- function(image = "danylmb/bvbrc:5.3", verbose = TRUE,
+                            container_config = .createContainerConfig()) {
 
   if (isTRUE(verbose)) {
     message("Please wait. Fetching BV-BRC bacterial genome metadata.")
@@ -382,7 +394,7 @@
 #'
 #' @return A tibble with minimal name repair.
 #' @keywords internal
-.parse_bvbrc_tsv <- function(x) {
+.parseBVBRCTSV <- function(x) {
   if (!length(x)) {
     return(tibble::tibble())
   }
@@ -415,11 +427,6 @@
 
 #' Apply QC filters to BV-BRC genome metadata
 #'
-#' Quality control step with default values for contamination and completeness.
-#' Optional filters for other genome stats to find genomes that are X deviations
-#' away from the median values for those stats. This shouldn't be applied to
-#' jobs that use more than one diverse taxon at a time though! Requires a fairly
-#' normal distribution like you'd see for (most) single species
 #' Returns the cleaned table, retained genome IDs, and a rejection log.
 #'
 #' CheckM contamination and completeness are treated as the primary QC gate.
@@ -439,12 +446,12 @@
 #'   \item{rejections}{Tibble describing dropped genomes and reasons}
 #' }
 #' @keywords internal
-.apply_metadata_qc <- function(genome_tbl,
-                               max_checkm_contam = 5,
-                               min_checkm_complete = 95,
-                               gc_deviations = NULL,
-                               length_deviations = NULL,
-                               cds_deviations = NULL) {
+.applyMetadataQC <- function(genome_tbl,
+                             max_checkm_contam = 5,
+                             min_checkm_complete = 95,
+                             gc_deviations = NULL,
+                             length_deviations = NULL,
+                             cds_deviations = NULL) {
   numify <- function(x) suppressWarnings(as.numeric(x))
 
   safe_median <- function(x) {
@@ -614,7 +621,7 @@
 }
 
 # Get rid of genomes that are missing files
-.purge_genome_files <- function(genome_path, genome_ids, log_file = NULL) {
+.purgeGenomeFiles <- function(genome_path, genome_ids, log_file = NULL) {
   genome_ids <- unique(as.character(genome_ids))
   if (!length(genome_ids)) {
     return(invisible(0L))
@@ -670,10 +677,10 @@
 #' `removeLocalDatabases("BV-BRC")`. It will be recreated automatically the next
 #' time the CLI metadata backend is used.
 #'
-#' @param base_dir Character. Project root. Retained for compatibility with the
-#'   overall amRdata workflow; the cache itself is managed by BiocFileCache.
+#' @param base_dir Character. Project root. BiocFileCache manages the cache
+#'   location independently of this directory.
 #' @param max_age_days Integer. Refresh the table if older than this many days. Default: 30.
-#' @param image Character. Docker image used by `.fetchBVBRCdata()`. Default: `"danylmb/bvbrc:5.3"`.
+#' @param image Character. Docker image used by `.fetchBVBRCData()`. Default: `"danylmb/bvbrc:5.3"`.
 #' @param verbose Logical. If TRUE, prints informative messages. Default: TRUE.
 #'
 #' @return A tibble containing BV-BRC bacterial genome metadata.
@@ -693,7 +700,7 @@
   dir.create(logs_dir, recursive = TRUE, showWarnings = FALSE)
 
   # Creates the BiocFileCache-assisted home for BV-BRC data
-  db_path <- .amr_bfc_bvbrc_path(create = TRUE)
+  db_path <- .bfcBVBRCPath(create = TRUE)
   table_name <- "bvbrc_bac_data"
   meta_table <- "__meta"
 
@@ -751,7 +758,7 @@
 
   if (needs_refresh) {
     if (isTRUE(verbose)) message("Fetching fresh BV-BRC metadata.")
-    bvbrc_bacs <- .fetchBVBRCdata(image = image, verbose = verbose, container_config = container_config)
+    bvbrc_bacs <- .fetchBVBRCData(image = image, verbose = verbose, container_config = container_config)
 
     if (isTRUE(verbose)) message("Writing table to DuckDB.")
     DBI::dbWriteTable(con, table_name, bvbrc_bacs, overwrite = TRUE)
@@ -810,7 +817,7 @@
   )
 
   for (user_bac in user_bacs) {
-    if (.id_checker(user_bac)) {
+    if (.checkIDs(user_bac)) {
       if (isTRUE(verbose)) message("Numeric input detected: ", user_bac)
       if (user_bac %in% bvbrc_bacs$genome.taxon_id) {
         bac_name <- bvbrc_bacs$genome.species[bvbrc_bacs$genome.taxon_id == user_bac]
@@ -873,7 +880,7 @@
   db_parts <- c()
 
   for (user_bac in user_bacs) {
-    if (.id_checker(user_bac)) {
+    if (.checkIDs(user_bac)) {
       db_parts <- c(db_parts, paste0("tid_", user_bac))
     } else {
       parts <- stringr::str_split(user_bac, " ")[[1]]
@@ -898,6 +905,8 @@
 #' table to the per-selection DuckDB with a cache snapshot of core fields.
 #'
 #' @return A character vector of distinct `genome.genome_id`, or NULL if none found.
+#' @inheritParams prepareGenomes
+#' @param container_config Resolved container settings.
 .retrieveQueryIDs <- function(base_dir = ".",
                               user_bacs,
                               verbose = TRUE,
@@ -917,7 +926,7 @@
   db_path <- paths$db_path
 
   # Got a cache? Use that, it's fast
-  cache_db <- .amr_bfc_bvbrc_path(create = FALSE)
+  cache_db <- .bfcBVBRCPath(create = FALSE)
   if (is.null(cache_db) || !file.exists(cache_db)) {
     stop("BV-BRC cache not found in BiocFileCache. Run .updateBVBRCdata() first.")
   }
@@ -1087,6 +1096,7 @@
 #'
 #' @return A character vector containing the retrieved genome data.
 #'
+#' @param container_config Resolved container settings.
 .extractGenomeData <- function(base_dir,
                                batch_genome_IDs,
                                filter_type,
@@ -1147,7 +1157,7 @@
 #'
 #' Queries BV-BRC for AMR or microtrait metadata for genomes corresponding to user inputs.
 #' Results are written to a per-selection DuckDB at:
-#'   <base_dir>/data/<bug_dir>/<abbrev>.duckdb
+#'   <base_dir>/data/<bug_dir>/work/<abbrev>.duckdb
 #' Tables written:
 #'   - amr_phenotype
 #'   - genome_data
@@ -1243,7 +1253,7 @@ retrieveMetadata <- function(user_bacs,
     genome_ids <- genome_ids[genome_ids != ""]
   } else if (identical(metadata_method, "api")) {
     if (isTRUE(verbose)) message("Resolving genome IDs via BV-BRC API.")
-    genome_ids <- .resolveGenomeIDsApi(
+    genome_ids <- .resolveGenomeIDsFromAPI(
       base_dir = base_dir,
       user_bacs = user_bacs,
       num_workers = num_workers,
@@ -1349,16 +1359,16 @@ retrieveMetadata <- function(user_bacs,
     # BV-BRC Data API path (Docker-free, resilient; see R/bvbrc_api.R, issue #30)
     # Don't need to build a future pool for this branch either
     if (isTRUE(verbose)) message("Retrieving AMR phenotype data via BV-BRC API.")
-    combined_drug_data_tbl <- .extractAMRtableApi(
+    combined_drug_data_tbl <- .extractAMRtableFromAPI(
       genome_ids = genome_ids, abx = abx, num_workers = num_workers, verbose = verbose)
 
     if (isTRUE(verbose)) message("Retrieving genome metadata via BV-BRC API.")
     gfields <- if (identical(filter_type, "AMR")) amr_fields else microtrait_fields
-    combined_genome_data_tbl <- .extractGenomeDataApi(
+    combined_genome_data_tbl <- .extractGenomeDataFromAPI(
       genome_ids = genome_ids, fields = gfields, num_workers = num_workers, verbose = verbose
 )
   } else {
-    n_workers <- .resolve_workers(
+    n_workers <- .resolveWorkers(
       requested = num_workers,
       n_tasks = length(genome_batches)
     )
@@ -1366,7 +1376,7 @@ retrieveMetadata <- function(user_bacs,
     old_plan <- future::plan()
     on.exit(future::plan(old_plan), add = TRUE)
 
-    .amr_set_future_plan(n_workers)
+    .setFuturePlan(n_workers)
     if (isTRUE(verbose)) message("Retrieving AMR phenotype data in batches.")
     batch_drug_data <- furrr::future_map(
       genome_batches,
@@ -1380,7 +1390,7 @@ retrieveMetadata <- function(user_bacs,
           verbose = FALSE,
           container_backend = container_config
         )
-        .parse_bvbrc_tsv(raw)
+        .parseBVBRCTSV(raw)
       },
       .options = furrr::furrr_options(seed = TRUE)
     )
@@ -1400,7 +1410,7 @@ retrieveMetadata <- function(user_bacs,
           verbose = FALSE,
           container_config = container_config
         )
-        .parse_bvbrc_tsv(raw)
+        .parseBVBRCTSV(raw)
       },
       .options = furrr::furrr_options(seed = TRUE)
     )
@@ -1433,7 +1443,7 @@ retrieveMetadata <- function(user_bacs,
       dplyr::filter(grepl("^[0-9]+\\.[0-9]+$", .data$`genome_drug.genome_id`))
   }
 
-  qc_out <- .apply_metadata_qc(
+  qc_out <- .applyMetadataQC(
     genome_tbl = combined_genome_data_tbl,
     max_checkm_contam = max_checkm_contam,
     min_checkm_complete = min_checkm_complete,
@@ -1523,7 +1533,7 @@ retrieveMetadata <- function(user_bacs,
     )
   }
 
-  .create_amr_tagged_view(con)
+  .createAMRTaggedView(con)
 
   n_bac <- if ("bac_data" %in% DBI::dbListTables(con)) {
     DBI::dbGetQuery(con, '
@@ -1603,6 +1613,8 @@ retrieveMetadata <- function(user_bacs,
 #'   "comp_only"            -> only computational evidence
 #'   "any"                  -> no AMR required (from genome_data; Good only)
 #' @return A path to a DuckDB database and table_name = "filtered"
+#' @inheritParams prepareGenomes
+#' @param fallback_to_bvbrc_cache Allow the local cache as a fallback when metadata is missing.
 .filterGenomes <- function(user_bacs,
                            base_dir = ".",
                            evidence_mode = c("lab_only", "lab_or_comp", "comp_only", "any"),
@@ -1645,7 +1657,7 @@ retrieveMetadata <- function(user_bacs,
       return(NULL)
     }
 
-    md <- .amr_filter_evidence(tibble::as_tibble(md), evidence_mode)
+    md <- .filterEvidence(tibble::as_tibble(md), evidence_mode)
 
     md <- md |>
       dplyr::filter(`genome.genome_quality` == "Good") |>
@@ -1668,7 +1680,7 @@ retrieveMetadata <- function(user_bacs,
     message("No 'metadata' in per-selection DB. Falling back to BV-BRC cache in BiocFileCache.")
   }
 
-  cache_db <- .amr_bfc_bvbrc_path(create = FALSE)
+  cache_db <- .bfcBVBRCPath(create = FALSE)
   if (is.null(cache_db) || !file.exists(cache_db)) {
     stop("BV-BRC cache not found in BiocFileCache. Run .updateBVBRCdata() first.")
   }
@@ -1684,7 +1696,7 @@ retrieveMetadata <- function(user_bacs,
   sel <- tibble::tibble(`genome.genome_id` = character())
 
   for (v in user_bacs) {
-    if (.id_checker(v)) {
+    if (.checkIDs(v)) {
       v_chr <- as.character(v)
       matches <- bv[bv$`genome.taxon_id` == v_chr, , drop = FALSE]
     } else {
@@ -1714,7 +1726,7 @@ retrieveMetadata <- function(user_bacs,
 
 #' Helps check if a complete set exists after DL (.fna + .PATRIC.faa + .PATRIC.gff)
 #' @keywords internal
-.is_complete_set <- function(dir, genomeID, min_bytes = 100) {
+.isCompleteSet <- function(dir, genomeID, min_bytes = 100) {
   fna <- file.path(dir, paste0(genomeID, ".fna"))
   faa <- file.path(dir, paste0(genomeID, ".PATRIC.faa"))
   gff <- file.path(dir, paste0(genomeID, ".PATRIC.gff"))
@@ -1725,15 +1737,15 @@ retrieveMetadata <- function(user_bacs,
 
 #' Helps collate completed genomes into a set
 #' @keywords internal
-.list_complete <- function(dir, genome_ids, min_bytes = 100) {
-  genome_ids[purrr::map_lgl(genome_ids, .is_complete_set, dir = dir, min_bytes = min_bytes)]
+.listCompleteGenomes <- function(dir, genome_ids, min_bytes = 100) {
+  genome_ids[purrr::map_lgl(genome_ids, .isCompleteSet, dir = dir, min_bytes = min_bytes)]
 }
 
 ### BV-BRC CLI downloader [slower by comparison, but does not need FTP server]
 #' Using p3-dump-genomes in CLI to fetch FASTA and .gto files
 #' @keywords internal
-.cli_dump_fastas_gto_chunk <- function(image, out_dir, genome_ids, tag, tries = 3L,
-    container_config = .createContainerConfig()) {
+.cliDumpFASTAsGTOChunk <- function(image, out_dir, genome_ids, tag, tries = 3L,
+                                   container_config = .createContainerConfig()) {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   out_dir <- normalizePath(out_dir, mustWork = TRUE)
   .isDownloadComplete <- function(gid) {
@@ -1746,8 +1758,8 @@ retrieveMetadata <- function(user_bacs,
   ids_file <- file.path(out_dir, paste0("ids_", tag, ".txt"))
   writeLines(genome_ids, ids_file)
   log_file <- file.path(out_dir, paste0("download_chunk_", tag, ".log"))
-  shell <- .pick_shell(image, container_config = container_config)
-  mount <- .docker_path(out_dir)
+  shell <- .pickShell(image, container_config = container_config)
+  mount <- .getDockerPath(out_dir)
 
   # IDs are written without a header. Tell the CLI explicitly so the first
   # genome of every chunk is not silently discarded as a column heading.
@@ -1758,7 +1770,7 @@ retrieveMetadata <- function(user_bacs,
   )
   args <- c("run", "--rm", "-v", paste0(mount, ":/out"), image, shell, "-lc", sh_cmd)
   res <- suppressWarnings(.runContainerCommand(container_config, args = args, stdout = TRUE, stderr = TRUE))
-  .log_tool_output(log_file, "BV-BRC download", res)
+  .logTools(log_file, "BV-BRC download", res)
   st <- attr(res, "status")
   if (is.null(st)) st <- 0L
 
@@ -1770,13 +1782,13 @@ retrieveMetadata <- function(user_bacs,
     faa <- file.path(out_dir, paste0(gid, ".faa"))
     if (file.exists(faa)) file.rename(faa, file.path(out_dir, paste0(gid, ".PATRIC.faa")))
     fna <- file.path(out_dir, paste0(gid, ".fna"))
-    if (file.exists(fna)) .strip_fasta_preamble(fna)
+    if (file.exists(fna)) .stripFASTAPreamble(fna)
   }
   missing <- genome_ids[!vapply(genome_ids, .isDownloadComplete, logical(1))]
   if (st != 0L || length(missing)) {
     if (tries > 1L) {
       Sys.sleep(1)
-      return(.cli_dump_fastas_gto_chunk(image, out_dir,
+      return(.cliDumpFASTAsGTOChunk(image, out_dir,
         if (length(missing)) missing else genome_ids, tag, tries - 1L,
         container_config = container_config))
     }
@@ -1790,8 +1802,8 @@ retrieveMetadata <- function(user_bacs,
 
 #' Exports GFF files from the downloaded GTO per genome in each chunk
 #' @keywords internal
-.cli_export_gff_chunk <- function(image, out_dir, genome_ids, tag, tries = 3L,
-    container_config = .createContainerConfig()) {
+.cliExportGFFChunk <- function(image, out_dir, genome_ids, tag, tries = 3L,
+                               container_config = .createContainerConfig()) {
   container_config <- .prepareContainerImages(container_config, image)
 
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -1801,8 +1813,8 @@ retrieveMetadata <- function(user_bacs,
 
   exporter <- "/usr/bin/rast-export-genome"
   log_file <- file.path(out_dir, paste0("gff_chunk_", tag, ".log"))
-  shell <- .pick_shell(image, container_config = container_config)
-  mount <- .docker_path(out_dir)
+  shell <- .pickShell(image, container_config = container_config)
+  mount <- .getDockerPath(out_dir)
   stderr_file <- file.path(out_dir, paste0("gff_chunk_", tag, ".stderr.txt"))
 
   # GFFs from BV-BRC .gto export are not directly compatible in Panaroo
@@ -1845,7 +1857,7 @@ retrieveMetadata <- function(user_bacs,
 
   args <- c("run", "--rm", "-v", paste0(mount, ":/out"), image, shell, "-lc", sh_cmd)
   res <- suppressWarnings(.runContainerCommand(container_config, args = args, stdout = TRUE, stderr = TRUE))
-  .log_tool_output(log_file, "BV-BRC GFF export", res)
+  .logTools(log_file, "BV-BRC GFF export", res)
   st <- attr(res, "status")
   if (is.null(st)) st <- 0L
 
@@ -1856,7 +1868,7 @@ retrieveMetadata <- function(user_bacs,
   if (st != 0L || length(missing)) {
     if (tries > 1L) {
       Sys.sleep(1)
-      return(.cli_export_gff_chunk(image, out_dir, genome_ids, tag, tries - 1L,
+      return(.cliExportGFFChunk(image, out_dir, genome_ids, tag, tries - 1L,
         container_config = container_config))
     }
     stop("BV-BRC GFF export failed for chunk ", tag, " (exit status ", st,
@@ -1867,7 +1879,7 @@ retrieveMetadata <- function(user_bacs,
   # Apply sanitizer for GFFs after they've been extracted
   for (gid in genome_ids) {
     gff <- file.path(out_dir, paste0(gid, ".PATRIC.gff"))
-    if (file.exists(gff)) .sanitize_gff(gff)
+    if (file.exists(gff)) .sanitizeGFF(gff)
   }
 
   TRUE
@@ -1924,7 +1936,7 @@ retrieveGenomes <- function(base_dir = ".",
   # Use 'filtered' if already prepared, or start filtering
   if (isTRUE(verbose))
     message("Preparing download set (checking for existing 'filtered' table).")
-  paths <- .amr_dataset_paths(base_dir = base_dir, user_bacs = user_bacs)
+  paths <- .getDatasetPaths(base_dir = base_dir, user_bacs = user_bacs)
 
   db_path <- paths$working_duckdb
 
@@ -1986,7 +1998,6 @@ retrieveGenomes <- function(base_dir = ".",
     dplyr::distinct(`genome.genome_id`) |>
     dplyr::pull(`genome.genome_id`)
 
-  # This looks goofy but we're doing a diff check momentarily, bear with me
   ids <- all_ids
 
   # Setting updated paths
@@ -1997,13 +2008,13 @@ retrieveGenomes <- function(base_dir = ".",
 
   # Checks what is already  downloaded vs. the full list needed; takes diff
   if (isTRUE(skip_existing)) {
-    already <- .list_complete(genome_path, all_ids)
+    already <- .listCompleteGenomes(genome_path, all_ids)
     if (isTRUE(verbose))
       message(length(already), " genomes already completed; skipping.")
     ids <- setdiff(all_ids, already)
   }
 
-  # Is diff length 0? If so, all genomes ready to go, or we filtered them all out!
+  # No downloads remain if all selected files exist or the selection is empty.
     if (length(ids) == 0L) {
       if (!length(all_ids)) {
         if (isTRUE(verbose))
@@ -2014,14 +2025,14 @@ retrieveGenomes <- function(base_dir = ".",
     if (isTRUE(verbose))
       message("Download of all selected genomes already complete.")
 
-    return(.list_complete(genome_path, all_ids))
+    return(.listCompleteGenomes(genome_path, all_ids))
   }
 
   if (identical(method, "ftp")) {
     if (isTRUE(verbose))
       message("Trying FTPS download. Workers=", ftp_workers)
 
-    ok_ids <- .ftps_download_two_pass(
+    ok_ids <- .downloadFTPTwoPass(
       genome_ids = ids,
       out_dir = genome_path,
       workers_first = ftp_workers,
@@ -2034,23 +2045,23 @@ retrieveGenomes <- function(base_dir = ".",
 
     dropped_ids <- setdiff(ids, ok_ids)
     if (length(dropped_ids)) {
-      .purge_genome_files(
+      .purgeGenomeFiles(
         genome_path = genome_path,
         genome_ids = dropped_ids,
         log_file = NULL
       )
     }
 
-    if (isTRUE(verbose)) {
-      message("Complete file sets for ", length(ok_ids), " genomes (FTP).")
-      if (length(dropped_ids)) {
-        message(
-          length(dropped_ids),
-          " genomes were excluded because BV-BRC did not provide a complete file set."
-        )
-      }
-    }
-    return(.list_complete(genome_path, all_ids))
+    .reportStatus(
+      sprintf("FTPS genome summary: attempted=%d, successful=%d, failed=%d",
+        length(ids), length(ok_ids), length(dropped_ids)
+      ),
+      verbose = verbose || length(dropped_ids) > 0L,
+      log_path = ftp_log
+    )
+    if (length(dropped_ids)) message("FTPS diagnostics are in ", ftp_log)
+
+    return(.listCompleteGenomes(genome_path, all_ids))
   }
 
   container_config <- .prepareContainerImages(container_config, image)
@@ -2065,15 +2076,15 @@ retrieveGenomes <- function(base_dir = ".",
   }
 
   run_chunk_phase <- function(vecs, tags, workers, fun, message) {
-  workers <- .resolve_workers(requested = workers, n_tasks = length(vecs))
+  workers <- .resolveWorkers(requested = workers, n_tasks = length(vecs))
 
   old_plan <- future::plan()
   on.exit(future::plan(old_plan), add = TRUE)
 
-  .amr_set_future_plan(workers)
+  .setFuturePlan(workers)
 
-  .amr_with_progress({
-    p <- .amr_progressor(
+  .evalWithProgress({
+    p <- .createProgressor(
       steps = length(vecs),
       progress = progress,
       message = message
@@ -2102,7 +2113,7 @@ retrieveGenomes <- function(base_dir = ".",
       tags = paste0("fa", seq_along(chunks)),
       workers = cli_fasta_workers,
       fun = function(vec, tag)
-        .cli_dump_fastas_gto_chunk(image, genome_path, vec, tag, container_config = container_config),
+        .cliDumpFASTAsGTOChunk(image, genome_path, vec, tag, container_config = container_config),
       message = "Downloading genome chunks"
     )
   fa_ok <- purrr::map_lgl(fa_res, identity)
@@ -2120,7 +2131,7 @@ retrieveGenomes <- function(base_dir = ".",
       tags = paste0("gff", seq_along(chunks)),
       workers = cli_gff_workers,
       fun = function(vec, tag)
-        .cli_export_gff_chunk(image, genome_path, vec, tag, container_config = container_config),
+        .cliExportGFFChunk(image, genome_path, vec, tag, container_config = container_config),
       message = "Extracting GFF chunks"
     )
   g_ok <- purrr::map_lgl(g_res, identity)
@@ -2128,13 +2139,13 @@ retrieveGenomes <- function(base_dir = ".",
     warning(sum(!g_ok), " GFF chunks had failures.")
 
   # Success set: .fna + .PATRIC.faa + .PATRIC.gff all present per isolate
-  ok_ids <- ids[purrr::map_lgl(ids, .is_complete_set, dir = genome_path)]
+  ok_ids <- ids[purrr::map_lgl(ids, .isCompleteSet, dir = genome_path)]
   if (isTRUE(verbose)) {
     message("Complete file sets downloaded for ",
             length(ok_ids),
             " genomes.")
   }
-  .list_complete(genome_path, all_ids)
+  .listCompleteGenomes(genome_path, all_ids)
 }
 
 #' Build a table of local genome file paths and write to DuckDB
@@ -2142,20 +2153,21 @@ retrieveGenomes <- function(base_dir = ".",
 #' Scans <base_dir>/data/<bug_dir>/genomes for *.PATRIC.gff, *.fna, *.PATRIC.faa,
 #' verifies size > 100 bytes, assembles rows per genome, and writes to the per-bug
 #' DuckDB table "files". This writes a Panaroo input file at:
-#'   <base_dir>/data/<bug_dir>/<abbrev>.txt
+#'   <base_dir>/data/<bug_dir>/work/<abbrev>.txt
 #'
 #' @param base_dir Character. Project root.
 #' @param user_bacs Character vector. Used to locate per-bug directories and DB.
 #' @param verbose Logical. If TRUE, prints messages.
 #'
 #' @return A path to a DuckDB database and table_name = "files".
-genomeList <- function(base_dir = ".",
-                       user_bacs,
-                       expected_ids = NULL,
-                       verbose = TRUE) {
+#' @param expected_ids Optional IDs to retain in the file index.
+.buildGenomeList <- function(base_dir = ".",
+                             user_bacs,
+                             expected_ids = NULL,
+                             verbose = TRUE) {
   base_dir <- normalizePath(base_dir, mustWork = FALSE)
 
-  paths <- .amr_dataset_paths(base_dir = base_dir, user_bacs = user_bacs)
+  paths <- .getDatasetPaths(base_dir = base_dir, user_bacs = user_bacs)
   db_path <- paths$working_duckdb
   genome_path <- paths$genomes
 
@@ -2169,7 +2181,7 @@ genomeList <- function(base_dir = ".",
 
   purrr::walk(
   fna_files,
-  .strip_fasta_preamble
+  .stripFASTAPreamble
 )
 
   gff_ids <- sub("\\.PATRIC\\.gff$", "", basename(gff_files))
@@ -2215,7 +2227,7 @@ genomeList <- function(base_dir = ".",
   panaroo_txt <- paths$panaroo_input
   writeLines(na.omit(list_of_files$panaroo_input), con = panaroo_txt)
 
-  .amr_status(
+  .reportStatus(
     "Genome file index ready.",
     verbose = verbose
   )
@@ -2226,19 +2238,9 @@ genomeList <- function(base_dir = ".",
 
 #' Download and prepare all files for a chosen bacterial species or TaxID
 #'
-#' This wrapper takes `user_bacs` input (species names and/or taxon IDs),
-#' retrieves the corresponding filtered genome set from BV-BRC, downloads all
-#' required genome files (.fna, .PATRIC.faa, .PATRIC.gff), and produces the
-#' Panaroo input table via `genomeList()`. These outputs are used for the
-#' data_processing.R script next.
-#'
-#' Internally, this runs:
-#'   1. `retrieveGenomes()`  – filters BV-BRC metadata, selects genomes, downloads files.
-#'   2. `genomeList()`       – scans downloaded files and writes a "files" table
-#'                             in the per-selection DuckDB.
-#'
-#' The per-selection DuckDB is located automatically under:
-#'   <base_dir>/data/<bug_dir>/<abbrev>.duckdb
+#' Downloads the selected genome files and records their paths in the
+#' `files` table of the working DuckDB database at
+#' `<base_dir>/data/<dataset>/work/<abbrev>.duckdb`.
 #'
 #' @param user_bacs Character vector. Species and/or taxon IDs (e.g.
 #'   `c("Shigella sonnei", "624")`).
@@ -2253,9 +2255,9 @@ genomeList <- function(base_dir = ".",
 #'   `"api"` (default) or `"cli"`.
 #' @param overwrite Logical. Passed to metadata filtering and DuckDB creation.
 #'   Default FALSE.
-#' @param evidence_mode Character. Sets what types of AMR evidence is acceptable.
-#'    Default `lab_only`. `any` will not require AMR data for downloads. This will
-#'    return very large download lists for many species!
+#' @param evidence_mode Character. Accepted evidence types. The default is
+#'   `lab_only`. With `any`, records without AMR data are eligible, which
+#'   can substantially increase download size.
 #' @param num_workers Integer. Parallel workers used for metadata and genome download.
 #'    Applied to both FTP and CLI download branches. Default: 8.
 #' @param chunk_size Integer. Size of each genome dataset chunk per download thread.
@@ -2272,14 +2274,14 @@ genomeList <- function(base_dir = ".",
 #' @param load_tables Logical. If TRUE, also load the exported tables into R and
 #'   return them in `data`. Default FALSE.
 #' @param debug Logical. If TRUE, keep QC columns in metadata tables.
-#' @param verbose Logical. Print persistent console status messages. Default FALSE.
+#' @param verbose Logical. Print persistent console status messages.
 #' @param progress Logical. If `TRUE`, show transient progress updates for
 #'   long-running steps without permanently printing them to the console when
 #'   the `progressr` package is available. Set to `FALSE` to disable progress
 #'   updates. Defaults to `TRUE`, unless overridden by the `amRdata.progress`
 #'   option.
 #'
-#' @return A list (the output of `genomeList()`), containing:
+#' @return A list (the output of `.buildGenomeList()`), containing:
 #'   - `duckdb_path`  Path to the per-bug DuckDB
 #'   - `table_name`        `"files"`
 #'
@@ -2324,18 +2326,18 @@ prepareGenomes <- function(user_bacs,
   }
   base_dir <- normalizePath(base_dir, mustWork = FALSE)
 
-  .amr_status(
+  .reportStatus(
     "Downloading data...",
     verbose = verbose
   )
 
-  paths <- .amr_dataset_paths(base_dir = base_dir, user_bacs = user_bacs)
+  paths <- .getDatasetPaths(base_dir = base_dir, user_bacs = user_bacs)
   dir.create(paths$work, recursive = TRUE, showWarnings = FALSE)
   dir.create(paths$genomes, recursive = TRUE, showWarnings = FALSE)
   dir.create(paths$orb, recursive = TRUE, showWarnings = FALSE)
-  manifest_path <- file.path(paths$orb, paste0("manifest_", .manifest_run_id(), ".json"))
+  manifest_path <- file.path(paths$orb, paste0("manifest_", .manifestRunID(), ".json"))
 
-  manifest <- .manifest_start(
+  manifest <- .manifestStart(
     manifest_path = manifest_path,
     dataset_id = .generateDBname(user_bacs),
     duckdb_path = normalizePath(paths$working_duckdb, mustWork = FALSE),
@@ -2354,7 +2356,7 @@ prepareGenomes <- function(user_bacs,
   container_config$log_dir <- file.path(paths$orb, "container-logs",
     manifest$manifest$runs[[manifest$run_index]]$run_id)
 
-  manifest <- .manifest_event(
+  manifest <- .manifestEvent(
     manifest,
     message = "Started genome curation run.",
     details = list(
@@ -2368,7 +2370,7 @@ prepareGenomes <- function(user_bacs,
   run_failed <- TRUE
   on.exit(
     if (run_failed) {
-      .manifest_finish(
+      .manifestFinish(
         manifest,
         status = "failed",
         error = "prepareGenomes() exited before successful completion."
@@ -2381,14 +2383,14 @@ prepareGenomes <- function(user_bacs,
   # method queries BV-BRC directly and has no cache-age concept. Record the
   # stage either way so the manifest never has a silent gap here.
   if (identical(metadata_method, "cli")) {
-    manifest <- .manifest_stage(
+    manifest <- .manifestStage(
       manifest,
       name = "prepare_bvbrc_cache",
       status = "success",
       parameters = list(
         max_age_days = 30L
       ),
-      outputs = .amr_bfc_bvbrc_path(create = TRUE),
+      outputs = .bfcBVBRCPath(create = TRUE),
       tool = list(
         name = "BV-BRC",
         interface = "p3-all-genomes"
@@ -2397,7 +2399,7 @@ prepareGenomes <- function(user_bacs,
     )
 
   } else {
-    manifest <- .manifest_stage(
+    manifest <- .manifestStage(
       manifest,
       name = "prepare_bvbrc_cache",
       status = "skipped",
@@ -2411,7 +2413,7 @@ prepareGenomes <- function(user_bacs,
   }
 
 
-  manifest <- .manifest_stage(
+  manifest <- .manifestStage(
     manifest,
     name = "retrieve_metadata",
     status = "running",
@@ -2434,7 +2436,7 @@ prepareGenomes <- function(user_bacs,
     container_config = container_config
   )
 
-  meta_out <- .amr_progress_step(
+  meta_out <- .runProgressStep(
   "Retrieving BV-BRC metadata",
   retrieveMetadata(
     user_bacs = user_bacs,
@@ -2464,7 +2466,7 @@ if (is.null(meta_out)) {
   )
 }
 
-  manifest <- .manifest_stage(
+  manifest <- .manifestStage(
     manifest,
     name = "retrieve_metadata",
     status = "success",
@@ -2487,7 +2489,7 @@ if (is.null(meta_out)) {
       container_config = container_config
   )
 
-  f_out <- .amr_progress_step(
+  f_out <- .runProgressStep(
     "Filtering genomes",
     .filterGenomes(
       base_dir = base_dir,
@@ -2559,7 +2561,7 @@ if (is.null(meta_out)) {
     return(NULL)
   }
 
-  manifest <- .manifest_stage(
+  manifest <- .manifestStage(
     manifest,
     name = "download_genomes",
     status = "success",
@@ -2577,9 +2579,9 @@ if (is.null(meta_out)) {
     container_config = container_config
   )
 
-  out <- .amr_progress_step(
+  out <- .runProgressStep(
     "Indexing genome files",
-    genomeList(
+    .buildGenomeList(
       base_dir = base_dir,
       user_bacs = user_bacs,
       expected_ids = ids,
@@ -2589,7 +2591,7 @@ if (is.null(meta_out)) {
     verbose = verbose
   )
 
-  manifest <- .manifest_stage(
+  manifest <- .manifestStage(
     manifest,
     name = "build_genome_file_table",
     status = "success",
@@ -2600,9 +2602,9 @@ if (is.null(meta_out)) {
     container_config = container_config
   )
 
-  .amr_status("Data ready.", verbose = verbose)
-  .amr_status("Continue with downstream processing using:", verbose = verbose)
-  .amr_status("runDataProcessing()", verbose = verbose)
+  .reportStatus("Data ready.", verbose = verbose)
+  .reportStatus("Continue with downstream processing using:", verbose = verbose)
+  .reportStatus("processGenomeFeatures()", verbose = verbose)
 
   export_res <- NULL
   if (isTRUE(export_tables) || isTRUE(load_tables)) {
@@ -2624,7 +2626,7 @@ if (is.null(meta_out)) {
     out
   }
 
-  manifest <- .manifest_finish(
+  manifest <- .manifestFinish(
     manifest,
     status = "success"
   )
@@ -2636,9 +2638,9 @@ if (is.null(meta_out)) {
 
   tryCatch(
     {
-      .amr_bfc_register_local(
+      .bfcRegisterLocal(
         path = manifest$path,
-        rname = .amr_bfc_manifest_rname(manifest)
+        rname = .bfcManifestRname(manifest)
       )
     },
     error = function(e) {
@@ -2656,16 +2658,22 @@ if (is.null(meta_out)) {
 
 #' Export DuckDB tables and optionally load them into R
 #'
-#' Writes selected DuckDB tables to CSV files and optionally returns them as
-#' in-memory R data frames.
+#' Reads selected tables from a working database in the dataset's `work/`
+#' directory. Each table is read into memory before export. Keep accession
+#' IDs as text when importing delimited files to preserve trailing zeroes.
 #'
 #' @param duckdb_path Character. Path to the DuckDB file.
 #' @param output_dir Character or NULL. Directory for exports. Defaults to
-#'   file.path(dirname(duckdb_path), "exports").
+#'   the dataset's `exports/` directory, alongside `work/`.
 #' @param tables Character vector or NULL. Tables to export. If NULL, exports
-#'   all tables in the database.
+#'   the available subset of `bac_data`, `filtered`, `metadata`, `genome_data`,
+#'   `amr_phenotype`, `metadata_qc`, `metadata_qc_rejections` and `files`.
 #' @param skip_tables Character vector of table names to exclude.
-#' @param include_summary Logical. If TRUE, writes summary.csv and summary.txt.
+#' @param include_summary Write `summary.csv` and `summary.txt` when exporting.
+#' @param export_formats One or more of `csv`, `tsv`, `parquet`, or `xlsx`
+#'   (requires writexl). The default is `csv`.
+#' @param export_tables Write table files. Set to FALSE with `load_tables = TRUE`
+#'   to read tables without writing files.
 #' @param load_tables Logical. If TRUE, also return the exported tables as
 #'   in-memory R data frames.
 #' @param verbose Logical. If TRUE, prints progress messages.
@@ -2684,7 +2692,7 @@ exportTables <- function(duckdb_path,
                          verbose = TRUE) {
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
 
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
 
   if (is.null(output_dir)) {
     output_dir <- paths$exports
@@ -2709,7 +2717,7 @@ exportTables <- function(duckdb_path,
   if (isTRUE(export_tables) && warn_text_exports) {
     message(
       "\nNote: CSV, TSV, and Excel exports are intended primarily for human readability.\n",
-      "However, BV-BRC genome accession are differentiated by trailing zero values.\n",
+      "However, BV-BRC genome accessions are differentiated by trailing zero values.\n",
       "Example: 1282.2280 is a different genome than 1282.228\n",
       "If reading these files into software like Excel, or even re-reading them into R,\n",
       "accession IDs can be read as 'numeric' and trailing zeroes dropped!\n",
@@ -2755,7 +2763,7 @@ exportTables <- function(duckdb_path,
     stop("No tables left to export after applying skip_tables.")
   }
 
-  preserve_id_text <- .preserve_export_id_text
+  preserve_id_text <- .preserveExportIDText
 
   write_one <- function(df, stem, fmt) {
     df <- preserve_id_text(df)
@@ -2896,10 +2904,10 @@ exportTables <- function(duckdb_path,
 #' feature-processing workflows.
 #'
 #' By default, genome IDs and metadata are resolved through the BV-BRC Data API.
-#' The legacy CLI path can be selected with `metadata_method = "cli"`.
+#' Select the command-line interface (CLI) with `metadata_method = "cli"`.
 #'
 #' @param user_bacs Character vector. Mixed taxon IDs and/or species names.
-#' @param base_dir Character. Project root. Used by the legacy CLI path.
+#' @param base_dir Character. Project root. Used by the CLI backend.
 #'   Default `"."`.
 #' @param metadata_method Character. Metadata backend: `"api"` (default) or
 #'   `"cli"`.

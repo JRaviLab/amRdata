@@ -1,18 +1,18 @@
 # Tests for the BV-BRC Data API download path (R/bvbrc_api.R).
 # Pure helpers run offline; the live extractor tests skip when offline/CRAN.
 
-test_that(".bvbrcChunk splits into size-n groups", {
-  expect_length(.bvbrcChunk(1:10, 3), 4)
-  expect_length(.bvbrcChunk(character(0), 5), 0)
-  expect_identical(unname(.bvbrcChunk(1:3, 10)[[1]]), 1:3)
+test_that(".chunkBVBRCIDs splits into size-n groups", {
+  expect_length(.chunkBVBRCIDs(1:10, 3), 4)
+  expect_length(.chunkBVBRCIDs(character(0), 5), 0)
+  expect_identical(unname(.chunkBVBRCIDs(1:3, 10)[[1]]), 1:3)
 })
 
-test_that(".bvbrcPrefixFill fills missing fields, prefixes, coerces to character", {
+test_that(".fillBVBRCPrefix fills missing fields, prefixes, coerces to character", {
   df <- data.frame(
     genome_id = "1280.1", antibiotic = "ciprofloxacin",
     stringsAsFactors = FALSE
   )
-  out <- .bvbrcPrefixFill(df, c("genome_id", "antibiotic", "source"), "genome_drug")
+  out <- .fillBVBRCPrefix(df, c("genome_id", "antibiotic", "source"), "genome_drug")
 
   expect_identical(
     names(out),
@@ -22,11 +22,11 @@ test_that(".bvbrcPrefixFill fills missing fields, prefixes, coerces to character
   expect_type(out[["genome_drug.genome_id"]], "character")
 })
 
-test_that(".extractAMRtableApi returns genome_drug.* columns keyed by genome_id (live)", {
+test_that(".extractAMRtableFromAPI returns genome_drug.* columns keyed by genome_id (live)", {
   skip_on_cran()
   skip_if_offline("www.bv-brc.org")
 
-  amr <- .extractAMRtableApi("1280.15865", verbose = FALSE)
+  amr <- .extractAMRtableFromAPI("1280.15865", verbose = FALSE)
   expect_s3_class(amr, "data.frame")
   expect_true("genome_drug.genome_id" %in% names(amr))
   expect_true(all(grepl("^genome_drug[.]", names(amr))))
@@ -34,13 +34,13 @@ test_that(".extractAMRtableApi returns genome_drug.* columns keyed by genome_id 
   expect_true(all(amr[["genome_drug.genome_id"]] == "1280.15865"))
 })
 
-test_that(".bvbrcPrefixFill handles a zero-row frame (empty query result)", {
-  out <- .bvbrcPrefixFill(data.frame(), c("genome_id", "antibiotic"), "genome_drug")
+test_that(".fillBVBRCPrefix handles a zero-row frame (empty query result)", {
+  out <- .fillBVBRCPrefix(data.frame(), c("genome_id", "antibiotic"), "genome_drug")
   expect_identical(names(out), c("genome_drug.genome_id", "genome_drug.antibiotic"))
   expect_equal(nrow(out), 0L)
 })
 
-test_that(".resolveGenomeIDsApi resolves a species to valid genome IDs (live)", {
+test_that(".resolveGenomeIDsFromAPI resolves a species to valid genome IDs (live)", {
   skip_on_cran()
   skip_if_offline("www.bv-brc.org")
 
@@ -48,7 +48,7 @@ test_that(".resolveGenomeIDsApi resolves a species to valid genome IDs (live)", 
   dir.create(td, showWarnings = FALSE, recursive = TRUE)
   on.exit(unlink(td, recursive = TRUE), add = TRUE)
 
-  ids <- .resolveGenomeIDsApi(
+  ids <- .resolveGenomeIDsFromAPI(
     base_dir = td, user_bacs = "Morganella morganii", verbose = FALSE
   )
   expect_type(ids, "character")
@@ -57,7 +57,7 @@ test_that(".resolveGenomeIDsApi resolves a species to valid genome IDs (live)", 
   expect_false(any(duplicated(ids)))
 })
 
-test_that(".resolveGenomeIDsApi warns (not errors) on a zero-match input", {
+test_that(".resolveGenomeIDsFromAPI warns (not errors) on a zero-match input", {
   skip_on_cran()
   skip_if_offline("www.bv-brc.org")
 
@@ -66,7 +66,7 @@ test_that(".resolveGenomeIDsApi warns (not errors) on a zero-match input", {
   on.exit(unlink(td, recursive = TRUE), add = TRUE)
 
   expect_warning(
-    ids <- .resolveGenomeIDsApi(
+    ids <- .resolveGenomeIDsFromAPI(
       base_dir = td, user_bacs = "Nosuchgenusxyzabc", verbose = FALSE
     ),
     "resolved 0 genomes"
@@ -74,11 +74,11 @@ test_that(".resolveGenomeIDsApi warns (not errors) on a zero-match input", {
   expect_identical(ids, character(0))
 })
 
-test_that(".extractGenomeDataApi returns genome.* columns incl. QC fields (live)", {
+test_that(".extractGenomeDataFromAPI returns genome.* columns incl. QC fields (live)", {
   skip_on_cran()
   skip_if_offline("www.bv-brc.org")
 
-  gen <- .extractGenomeDataApi(
+  gen <- .extractGenomeDataFromAPI(
     "1280.15865",
     fields = "species,genome_quality,checkm_completeness,cds",
     verbose = FALSE

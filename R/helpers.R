@@ -19,7 +19,7 @@
 #'
 #' @return Invisibly returns the constructed message.
 #' @keywords internal
-.amr_status <- function(
+.reportStatus <- function(
     ...,
     verbose = FALSE,
     log_path = NULL
@@ -31,7 +31,7 @@
   }
 
   if (!is.null(log_path)) {
-    .log_write(log_path, msg)
+    .writeLog(log_path, msg)
   }
 
   invisible(msg)
@@ -47,7 +47,7 @@
 #'
 #' @return A logical scalar indicating whether progress reporting can be used.
 #' @keywords internal
-.amr_progress_available <- function(progress = TRUE) {
+.isProgressAvailable <- function(progress = TRUE) {
   isTRUE(progress) &&
     requireNamespace(
       "progressr",
@@ -71,7 +71,7 @@
 #'
 #' @return A `progressr` progression handler.
 #' @keywords internal
-.amr_progress_handler <- function(type = c("status", "steps")) {
+.getProgressHandler <- function(type = c("status", "steps")) {
   type <- match.arg(type)
 
   if (!is.null(getOption("progressr.handlers", NULL))) {
@@ -122,23 +122,23 @@
 #' Evaluate an expression with optional progress reporting
 #'
 #' @keywords internal
-.amr_with_progress <- function(expr,
-                               progress = TRUE,
-                               type = c("status", "steps")) {
+.evalWithProgress <- function(expr,
+                              progress = TRUE,
+                              type = c("status", "steps")) {
   type <- match.arg(type)
   expr <- substitute(expr)
   env <- parent.frame()
 
-  if (!.amr_progress_available(progress)) {
+  if (!.isProgressAvailable(progress)) {
     return(eval(expr, envir = env))
   }
 
   progressr::with_progress(eval(expr, envir = env),
-                           handlers = .amr_progress_handler(type = type),
+                           handlers = .getProgressHandler(type = type),
                            cleanup = TRUE)
 }
 
-#' How much time left on that big download? This will tell you
+#' Download a file with optional progress reporting
 #'
 #' Downloads a file with `httr2`, including retries and an extended timeout for
 #' the large reference databases used by amRdata. When requested, `httr2`
@@ -155,10 +155,10 @@
 #' @param verbose Show the resource label even when progress is disabled.
 #' @return Invisibly returns `destfile`.
 #' @keywords internal
-.amr_download_file <- function(url, destfile, progress = TRUE,
-                               label = NULL, log_path = NULL, verbose = FALSE) {
+.downloadFile <- function(url, destfile, progress = TRUE,
+                          label = NULL, log_path = NULL, verbose = FALSE) {
   if (!is.null(label)) {
-    .amr_status("Downloading ", label, ": ", url,
+    .reportStatus("Downloading ", label, ": ", url,
                 verbose = isTRUE(verbose) || isTRUE(progress), log_path = log_path)
   }
   req <- httr2::request(url) |>
@@ -212,12 +212,12 @@
 #' @return A progressor function, or a no-op function when progress reporting
 #'   is unavailable.
 #' @keywords internal
-.amr_progressor <- function(steps,
-                            progress = TRUE,
-                            label = NA_character_,
-                            message = character(),
-                            auto_finish = TRUE) {
-  if (!.amr_progress_available(progress)) {
+.createProgressor <- function(steps,
+                              progress = TRUE,
+                              label = NA_character_,
+                              message = character(),
+                              auto_finish = TRUE) {
+  if (!.isProgressAvailable(progress)) {
     return(function(...) {
       invisible(NULL)
     })
@@ -249,10 +249,10 @@
 #'
 #' @return The value returned by `expr`.
 #' @keywords internal
-.amr_progress_step <- function(message, expr,
-                               progress = TRUE,
-                               verbose = FALSE,
-                               log_path = NULL) {
+.runProgressStep <- function(message, expr,
+                             progress = TRUE,
+                             verbose = FALSE,
+                             log_path = NULL) {
   if (missing(message) ||
       length(message) != 1L ||
       !nzchar(as.character(message))) {
@@ -263,17 +263,17 @@
   env <- parent.frame()
   message <- as.character(message)
 
-  .amr_status(
+  .reportStatus(
     paste0(message, "..."),
     verbose = verbose,
     log_path = log_path
   )
 
-  value <- if (!.amr_progress_available(progress)) {
+  value <- if (!.isProgressAvailable(progress)) {
     eval(expr, envir = env)
   } else {
-    .amr_with_progress({
-      p <- .amr_progressor(
+    .evalWithProgress({
+      p <- .createProgressor(
         steps = 1L,
         progress = progress,
         message = message
@@ -286,7 +286,7 @@
     }, progress = progress)
   }
 
-  .amr_status(
+  .reportStatus(
     paste0(message, " complete."),
     verbose = verbose,
     log_path = log_path
@@ -299,7 +299,7 @@
 #  Package path helper   #
 ##########################
 
-.amr_dataset_paths <- function(base_dir, user_bacs) {
+.getDatasetPaths <- function(base_dir, user_bacs) {
   base_dir <- normalizePath(base_dir, mustWork = FALSE)
 
   dataset_name <- paste(user_bacs, collapse = "__") |>
@@ -344,7 +344,7 @@
   )
 }
 
-.amr_paths_from_duckdb <- function(duckdb_path) {
+.getDuckDBPaths <- function(duckdb_path) {
   duckdb_path <- normalizePath(
     duckdb_path,
     mustWork = FALSE
@@ -396,7 +396,7 @@
 }
 
 
-.amr_paths_from_dataset_db <- function(dataset_path) {
+.getDatasetDBPaths <- function(dataset_path) {
   dataset_path <- normalizePath(
     dataset_path,
     mustWork = FALSE
@@ -470,7 +470,7 @@
   )
 }
 
-.amr_connect_dataset_db <- function(
+.connectDatasetDB <- function(
     dataset_path,
     read_only = FALSE
 ) {
@@ -479,7 +479,7 @@
     mustWork = isTRUE(read_only)
   )
 
-  paths <- .amr_paths_from_dataset_db(
+  paths <- .getDatasetDBPaths(
     dataset_path
   )
 
@@ -530,18 +530,17 @@
 }
 
 
-### Ye olde compatibility helper
 #' Build the working DuckDB path for a user-bacs selection
 #'
-#' Compatibility wrapper around `.amr_dataset_paths()`.
+#' Creates the working directory and returns the dataset and database paths.
 #' Places the per-selection working database at:
 #'   <base_dir>/data/<dataset>/work/<abbrev>.duckdb
 #'
-#' New code should prefer `.amr_dataset_paths()` when it needs paths other
-#' than the working DuckDB!
+#' @return A list containing the dataset directory (`db_dir`) and the
+#'   working database path (`db_path`).
 #' @keywords internal
 .buildDBpath <- function(base_dir = ".", user_bacs) {
-  paths <- .amr_dataset_paths(
+  paths <- .getDatasetPaths(
     base_dir = base_dir,
     user_bacs = user_bacs
   )
@@ -564,7 +563,7 @@
 
 #' Resolve requested worker counts againstCPUs available
 #' @keywords internal
-.resolve_workers <- function(requested = NULL, n_tasks = NULL, warn = TRUE) {
+.resolveWorkers <- function(requested = NULL, n_tasks = NULL, warn = TRUE) {
   # No detectCores shenanigans
   available <- as.integer(parallelly::availableCores())
 
@@ -611,7 +610,7 @@
 #' responsible for restoring the previous plan (e.g. via
 #' `old_plan <- future::plan(); on.exit(future::plan(old_plan), add = TRUE)`).
 #' @keywords internal
-.amr_set_future_plan <- function(n_workers) {
+.setFuturePlan <- function(n_workers) {
   if (n_workers == 1L) {
     future::plan(future::sequential)
   } else {
@@ -628,7 +627,7 @@
     return(list())
   }
 
-  n_workers <- .resolve_workers(
+  n_workers <- .resolveWorkers(
     requested = num_workers,
     n_tasks = length(.x)
   )
@@ -636,7 +635,7 @@
   old_plan <- future::plan()
   on.exit(future::plan(old_plan), add = TRUE)
 
-  .amr_set_future_plan(n_workers)
+  .setFuturePlan(n_workers)
 
   furrr::future_map(
     .x,
@@ -651,16 +650,14 @@
 #########################
 #' Helps ensure trailing 0s are retained in genome IDs for proper downloading
 #' @keywords internal
-.id_checker <- function(x) {
+.checkIDs <- function(x) {
   # Taxon IDs are just numbers, genome IDs have decimals, this tells them apart
   grepl("^[0-9]+$", x)
 }
 
-#' A helper used in data_curation.R and data_processing.R to ensure exported tables
-#' don't lose trailing zeroes. Should be relocated into a common helpers/utilities
-#' script later.
+#' Preserve trailing zeroes by exporting identifier columns as text
 #' @keywords internal
-.preserve_export_id_text <- function(df) {
+.preserveExportIDText <- function(df) {
   df <- tibble::as_tibble(df)
 
   id_pattern <- paste0(
@@ -687,7 +684,7 @@
 # BFC instance used by amRdata and other amR packages.
 # The default BiocFileCache location is intentionally used so the registry is
 # package-independent and can be shared across the amR suite
-.amr_bfc <- function() {
+.bfc <- function() {
   if (!requireNamespace("BiocFileCache", quietly = TRUE)) {
     stop("Package 'BiocFileCache' is required for amRdata resource caching.")
   }
@@ -696,7 +693,7 @@
 }
 
 # Find a BFC record by exact resource name.
-.amr_bfc_find <- function(bfc, rname) {
+.bfcFind <- function(bfc, rname) {
   hits <- BiocFileCache::bfcquery(
     bfc,
     query = rname,
@@ -712,9 +709,9 @@
 # If the resource has already been registered but the DuckDB has not yet been
 # created, create = TRUE returns the existing reserved path rather than replacing
 # the BFC record
-.amr_bfc_bvbrc_path <- function(create = FALSE, rname = .amr_bfc_bvbrc_rname()) {
-  bfc <- .amr_bfc()
-  hit <- .amr_bfc_find(bfc, rname)
+.bfcBVBRCPath <- function(create = FALSE, rname = .bfcBVBRCRname()) {
+  bfc <- .bfc()
+  hit <- .bfcFind(bfc, rname)
 
   if (!is.null(hit)) {
     path <- as.character(hit$rpath[[1]])
@@ -764,10 +761,10 @@
 }
 
 # Remove the shared BV-BRC CLI metadata DuckDB and its BFC registration
-.amr_bfc_remove_bvbrc <- function(rname = .amr_bfc_bvbrc_rname()) {
-  bfc <- .amr_bfc()
+.bfcRemoveBVBRC <- function(rname = .bfcBVBRCRname()) {
+  bfc <- .bfc()
 
-  hit <- .amr_bfc_find(bfc, rname)
+  hit <- .bfcFind(bfc, rname)
 
   if (is.null(hit)) {
     return(invisible(list(
@@ -792,7 +789,7 @@
   # Remove the resource from BiocFileCache
   BiocFileCache::bfcremove(bfc, hit$rid[[1]])
 
-  if (!is.null(.amr_bfc_find(bfc, rname))) {
+  if (!is.null(.bfcFind(bfc, rname))) {
     stop("BV-BRC metadata could not be removed from the BiocFileCache registry.",
          call. = FALSE)
   }
@@ -812,7 +809,7 @@
 }
 
 # BFC name for a prepared HMMER database
-.amr_bfc_hmmer_rname <- function(database, component = NULL) {
+.bfcHMMERRname <- function(database, component = NULL) {
   parts <- c("amR_hmmer", database, component)
   parts <- parts[!is.na(parts) & nzchar(parts)]
 
@@ -820,14 +817,14 @@
 }
 
 # Stable BFC resource name for the shared BV-BRC CLI metadata DuckDB
-.amr_bfc_bvbrc_rname <- function() {
+.bfcBVBRCRname <- function() {
   "amRdata_bvbrc_bacterial_metadata"
 }
 
 # Register a prepared HMMER database with BFC
-.amr_bfc_register_hmmer <- function(database,
-                                    hmm_path,
-                                    component = NULL) {
+.bfcRegisterHMMER <- function(database,
+                              hmm_path,
+                              component = NULL) {
   hmm_path <- normalizePath(hmm_path, mustWork = TRUE)
 
   pressed <- paste0(
@@ -844,12 +841,12 @@
     )
   }
 
-  rname <- .amr_bfc_hmmer_rname(
+  rname <- .bfcHMMERRname(
     database = database,
     component = component
   )
 
-  rid <- .amr_bfc_register_local(
+  rid <- .bfcRegisterLocal(
     path = hmm_path,
     rname = rname
   )
@@ -865,7 +862,7 @@
 # Resolve a registered HMM without moving it or assuming its old path is valid.
 # Pressed indexes and profile sidecars are checked/rebuilt during preparation.
 .findRegisteredHMMERDatabase <- function(database, component = NULL) {
-  hit <- .amr_bfc_find(.amr_bfc(), .amr_bfc_hmmer_rname(database, component))
+  hit <- .bfcFind(.bfc(), .bfcHMMERRname(database, component))
   if (is.null(hit)) return(NULL)
   path <- hit$rpath[[1]]
   if (is.na(path) || !file.exists(path) || dir.exists(path) || file.info(path)$size == 0) return(NULL)
@@ -875,8 +872,8 @@
 }
 
 # List HMMER databases known to the shared amR BFC
-.amr_bfc_hmmer_resources <- function() {
-  bfc <- .amr_bfc()
+.bfcHMMERResources <- function() {
+  bfc <- .bfc()
 
   BiocFileCache::bfcquery(
     bfc,
@@ -888,10 +885,10 @@
 
 # Register local files, used for dataset manifests: the manifest remains with data
 # while BFC provides for cross-package discovery
-.amr_bfc_register_local <- function(path, rname) {
+.bfcRegisterLocal <- function(path, rname) {
   path <- normalizePath(path, mustWork = TRUE)
-  bfc <- .amr_bfc()
-  hit <- .amr_bfc_find(bfc, rname)
+  bfc <- .bfc()
+  hit <- .bfcFind(bfc, rname)
 
   if (is.null(hit)) {
     added <- BiocFileCache::bfcadd(
@@ -927,8 +924,8 @@
 
 # Find datasets that successfully completed prepareGenomes() and still retain
 # their working DuckDB for downstream feature processing.
-.amr_processing_datasets <- function() {
-  bfc <- .amr_bfc()
+.listProcessingDatasets <- function() {
+  bfc <- .bfc()
 
   resources <- BiocFileCache::bfcquery(
     bfc,
@@ -978,7 +975,7 @@
 
       valid_manifest <- tryCatch(
         {
-          .manifest_validate(manifest)
+          .manifestValidate(manifest)
           TRUE
         },
         error = function(e) FALSE
@@ -1040,7 +1037,7 @@
 
       valid_path <- tryCatch(
         {
-          .amr_paths_from_duckdb(
+          .getDuckDBPaths(
             duckdb_path
           )
           TRUE
@@ -1104,8 +1101,8 @@
 # Find amRdata datasets that are still eligible for cleanup, including datasets
 # whose mutable work/ directory has already been removed. Cleanup discovery is
 # based on the retained registered manifest rather than the working DuckDB.
-.amr_cleanup_datasets <- function() {
-  bfc <- .amr_bfc()
+.listCleanupDatasets <- function() {
+  bfc <- .bfc()
 
   resources <- BiocFileCache::bfcquery(
     bfc,
@@ -1155,7 +1152,7 @@
 
       valid_manifest <- tryCatch(
         {
-          .manifest_validate(manifest)
+          .manifestValidate(manifest)
           TRUE
         },
         error = function(e) FALSE
@@ -1243,14 +1240,14 @@
 # Evidence mode for processing: the one prepareGenomes() recorded in the
 # manifest, unless the caller passes one. A conflicting explicit value stops, so
 # processing can't diverge from the genomes that were selected and downloaded.
-.amr_resolve_evidence_mode <- function(duckdb_path, evidence_mode = NULL) {
+.resolveEvidenceMode <- function(duckdb_path, evidence_mode = NULL) {
   choices <- c("lab_only", "lab_or_comp", "comp_only", "any")
   if (!is.null(evidence_mode)) {
     evidence_mode <- match.arg(evidence_mode, choices)
   }
 
   recorded <- NULL
-  manifest_path <- .manifest_find_latest(duckdb_path)
+  manifest_path <- .manifestFindLatest(duckdb_path)
   manifest <- if (!is.null(manifest_path)) {
     tryCatch(
       jsonlite::read_json(manifest_path, simplifyVector = FALSE),
@@ -1258,7 +1255,7 @@
     )
   }
   for (run in rev(manifest$runs %||% list())) {
-    stage <- .manifest_prior_stage(run, "download_genomes")
+    stage <- .manifestPriorStage(run, "download_genomes")
     mode <- as.character(unlist(stage$parameters$evidence_mode))[1]
     if (identical(stage$status, "success") && mode %in% choices) {
       recorded <- mode
@@ -1281,7 +1278,7 @@
 }
 
 # Interactive selector function thing, very cool
-.amr_select_processing_dataset <- function() {
+.selectProcessingDataset <- function() {
   if (!interactive()) {
     stop(
       "`duckdb_path` must be supplied in non-interactive sessions.",
@@ -1289,7 +1286,7 @@
     )
   }
 
-  candidates <- .amr_processing_datasets()
+  candidates <- .listProcessingDatasets()
 
   if (!nrow(candidates)) {
     stop(
@@ -1338,12 +1335,12 @@
 
 #' Helps normalize Docker paths
 #' @keywords internal
-.docker_path <- function(p) gsub("\\\\", "/", normalizePath(p, mustWork = FALSE))
+.getDockerPath <- function(p) gsub("\\\\", "/", normalizePath(p, mustWork = FALSE))
 
-#' Helps run a shell inside a container, and prefers bash (don't we all?)
+#' Select Bash when available in the container and fall back to sh
 #' @keywords internal
-.pick_shell <- function(image,
-    container_config = .createContainerConfig()) {
+.pickShell <- function(image,
+                       container_config = .createContainerConfig()) {
   chk <- suppressWarnings(.runContainerCommand(container_config,
                                   c(
                                     "run", "--rm", image, "sh", "-lc",
@@ -1355,7 +1352,7 @@
 }
 
 # FASTA sanitizer to ensure Panaroo compatibility with BV-BRC CLI downloads
-.strip_fasta_preamble <- function(fna_path) {
+.stripFASTAPreamble <- function(fna_path) {
   if (!file.exists(fna_path)) {
     return(invisible(FALSE))
   }
@@ -1374,7 +1371,7 @@
 }
 
 # GFF sanitizer to ensure Panaroo compatibility with BV-BRC CLI downloads
-.sanitize_gff <- function(gff_path) {
+.sanitizeGFF <- function(gff_path) {
   if (!file.exists(gff_path)) {
     return(invisible(FALSE))
   }
@@ -1412,7 +1409,7 @@
 #' available BV-BRC genomes and summarizes genome metadata, AMR phenotype
 #' availability, collection years, genome statistics, and metadata QC.
 #'
-#' Metadata can be retrieved through the BV-BRC Data API or the legacy CLI/cache
+#' Metadata can be retrieved through the BV-BRC Data API or the CLI/cache
 #' workflow.
 #'
 #' @param user_bac Character scalar. Taxon ID or species name to summarize.
@@ -1501,7 +1498,7 @@
 
   # Resolve this taxon to genome IDs
   genome_ids <- if (identical(metadata_method, "api")) {
-    .resolveGenomeIDsApi(
+    .resolveGenomeIDsFromAPI(
       base_dir = base_dir,
       user_bacs = user_bac,
       verbose = verbose,
@@ -1519,7 +1516,7 @@
     if (is.null(bac_input_data) || nrow(bac_input_data) == 0L) {
       character(0)
     } else {
-      cache_db <- .amr_bfc_bvbrc_path(create = FALSE)
+      cache_db <- .bfcBVBRCPath(create = FALSE)
 
       if (is.null(cache_db) || !file.exists(cache_db)) {
         stop(
@@ -1597,7 +1594,7 @@
   )
 
   genome_data <- if (identical(metadata_method, "api")) {
-    .extractGenomeDataApi(
+    .extractGenomeDataFromAPI(
       genome_ids = genome_ids,
       fields = genome_fields,
       verbose = verbose
@@ -1613,7 +1610,7 @@
       container_config = container_config
     )
 
-    .parse_bvbrc_tsv(raw)
+    .parseBVBRCTSV(raw)
   }
 
   genome_data <- tibble::as_tibble(genome_data)
@@ -1657,7 +1654,7 @@
   }
 
   amr_data <- if (identical(metadata_method, "api")) {
-    .extractAMRtableApi(
+    .extractAMRtableFromAPI(
       genome_ids = genome_ids,
       abx = "All",
       verbose = verbose
@@ -1682,7 +1679,7 @@
       container_backend = container_config
     )
 
-    .parse_bvbrc_tsv(raw)
+    .parseBVBRCTSV(raw)
   }
 
   amr_data <- tibble::as_tibble(amr_data)
@@ -1738,7 +1735,7 @@
   )
 
   # Apply the same metadata QC used by retrieveMetadata()
-  qc_out <- .apply_metadata_qc(
+  qc_out <- .applyMetadataQC(
     genome_tbl = genome_data,
     max_checkm_contam = max_checkm_contam,
     min_checkm_complete = min_checkm_complete,
@@ -1961,7 +1958,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return A list of file records.
 #' @keywords internal
-.manifest_file_info <- function(path, hash = FALSE) {
+.manifestFileInfo <- function(path, hash = FALSE) {
   path <- unique(as.character(path))
   path <- path[nzchar(path)]
 
@@ -1996,7 +1993,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return A named list.
 #' @keywords internal
-.manifest_git_info <- function(base_dir = ".") {
+.manifestGitInfo <- function(base_dir = ".") {
   base_dir <- normalizePath(base_dir, mustWork = FALSE)
 
   # Find Git
@@ -2047,9 +2044,9 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
 
 # Record the loaded amRdata source independently of the data directory.
-.manifest_amrdata_source <- function(package_path = getNamespaceInfo("amRdata", "path")) {
+.manifestAmRdataSource <- function(package_path = getNamespaceInfo("amRdata", "path")) {
   if (!file.exists(file.path(package_path, "Meta", "package.rds"))) {
-    git <- .manifest_git_info(package_path)
+    git <- .manifestGitInfo(package_path)
     return(list(
       type = "checkout",
       commit = git$commit %||% NA_character_,
@@ -2070,7 +2067,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return Named character vector of package versions.
 #' @keywords internal
-.manifest_package_versions <- function() {
+.manifestPackageVersions <- function() {
   pkgs <- sort(loadedNamespaces())
 
   stats::setNames(
@@ -2094,7 +2091,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return Character scalar.
 #' @keywords internal
-.manifest_run_id <- function() {
+.manifestRunID <- function() {
   paste0(
     "run_",
     format(Sys.time(), "%Y%m%dT%H%M%OS3", tz = "UTC"),
@@ -2116,7 +2113,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return A manifest object with `path` and `run_index`.
 #' @keywords internal
-.manifest_start <- function(
+.manifestStart <- function(
     manifest_path,
     dataset_id,
     duckdb_path,
@@ -2159,7 +2156,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
   )
 
   run <- list(
-    run_id = .manifest_run_id(),
+    run_id = .manifestRunID(),
     status = "running",
     started_at = as.character(Sys.time()),
     finished_at = NA_character_,
@@ -2170,9 +2167,9 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
       version = R.version.string,
       platform = R.version$platform
     ),
-    git = .manifest_git_info(base_dir),
-    amRdata_source = .manifest_amrdata_source(),
-    packages = .manifest_package_versions(),
+    git = .manifestGitInfo(base_dir),
+    amRdata_source = .manifestAmRdataSource(),
+    packages = .manifestPackageVersions(),
     stages = list(),
     events = list()
   )
@@ -2206,7 +2203,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 }
 
 # Registering manifest name and stage
-.amr_bfc_manifest_rname <- function(manifest_state) {
+.bfcManifestRname <- function(manifest_state) {
   paste0(
     "amR_dataset_manifest_",
     manifest_state$manifest$dataset_id,
@@ -2216,10 +2213,10 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 }
 
 # Better status recording for cross-suite hijinx
-.manifest_artifact <- function(manifest_state,
-                               name,
-                               status = "ready",
-                               details = list()) {
+.manifestArtifact <- function(manifest_state,
+                              name,
+                              status = "ready",
+                              details = list()) {
   if (!inherits(manifest_state, "amr_manifest")) {
     stop("Invalid manifest state.")
   }
@@ -2247,7 +2244,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 }
 
 # Manifest schema validation helper
-.manifest_validate <- function(manifest) {
+.manifestValidate <- function(manifest) {
   if (!is.list(manifest)) {
     stop("Manifest must be a list.")
   }
@@ -2264,7 +2261,6 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     stop("Manifest is not an amR dataset manifest.")
   }
 
-  # We need this stuff
   required <- c(
     "manifest_id",
     "dataset_id",
@@ -2275,7 +2271,6 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
   missing <- setdiff(required, names(manifest))
 
-  # If we don't have that stuff, hold your horses
   if (length(missing)) {
     stop(
       "Manifest is missing required field(s): ",
@@ -2289,7 +2284,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
 #' Update a manifest stage
 #'
-#' @param manifest_state Manifest state returned by [.manifest_start()].
+#' @param manifest_state Manifest state returned by [.manifestStart()].
 #' @param name Character stage name.
 #' @param status Character stage status.
 #' @param parameters Optional named list.
@@ -2301,7 +2296,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return Updated manifest state.
 #' @keywords internal
-.manifest_stage <- function(
+.manifestStage <- function(
     manifest_state,
     name,
     status = "success",
@@ -2332,8 +2327,8 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     status = status,
     started_at = as.character(Sys.time()),
     parameters = parameters,
-    inputs = .manifest_file_info(inputs, hash = manifest_state$hash_files),
-    outputs = .manifest_file_info(outputs, hash = manifest_state$hash_files),
+    inputs = .manifestFileInfo(inputs, hash = manifest_state$hash_files),
+    outputs = .manifestFileInfo(outputs, hash = manifest_state$hash_files),
     tool = tool,
     metrics = metrics
   )
@@ -2381,14 +2376,14 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
 #' Append a provenance event to the active manifest run
 #'
-#' @param manifest_state Manifest state returned by [.manifest_start()].
+#' @param manifest_state Manifest state returned by [.manifestStart()].
 #' @param level Character event level.
 #' @param message Character message.
 #' @param details Optional named list.
 #'
 #' @return Updated manifest state.
 #' @keywords internal
-.manifest_event <- function(
+.manifestEvent <- function(
     manifest_state,
     level = "info",
     message,
@@ -2423,13 +2418,13 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
 #' Finish an active provenance manifest run
 #'
-#' @param manifest_state Manifest state returned by [.manifest_start()].
+#' @param manifest_state Manifest state returned by [.manifestStart()].
 #' @param status Final run status.
 #' @param error Optional error message.
 #'
 #' @return Invisibly returns the final manifest state.
 #' @keywords internal
-.manifest_finish <- function(
+.manifestFinish <- function(
     manifest_state,
     status = "success",
     error = NULL
@@ -2491,7 +2486,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return Invisibly returns `log_path`.
 #' @keywords internal
-.log_write <- function(log_path, ...) {
+.writeLog <- function(log_path, ...) {
   dir.create(dirname(log_path), recursive = TRUE, showWarnings = FALSE)
 
   cat(
@@ -2503,29 +2498,29 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
   invisible(log_path)
 }
 
-.log_tool_output <- function(log_path, tool, output) {
+.logTools <- function(log_path, tool, output) {
   if (is.null(log_path) ||
       !length(output)) {
     return(invisible(log_path))
   }
 
-  .log_write(log_path, "----- ", tool, " output -----")
+  .writeLog(log_path, "----- ", tool, " output -----")
 
-  purrr::walk(as.character(output), ~ .log_write(log_path, .x))
+  purrr::walk(as.character(output), ~ .writeLog(log_path, .x))
 
-  .log_write(log_path, "----- end ", tool, " output -----")
+  .writeLog(log_path, "----- end ", tool, " output -----")
 
   invisible(log_path)
 }
 
 
-.log_or_message <- function(log_path = NULL,
-                            verbose = TRUE,
+.logOrMessage <- function(log_path = NULL,
+                          verbose = TRUE,
                             ...) {
   msg <- paste0(...)
 
   if (!is.null(log_path)) {
-    .log_write(log_path, msg)
+    .writeLog(log_path, msg)
   } else if (isTRUE(verbose)) {
     message(msg)
   }
@@ -2541,7 +2536,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return The matching stage entry (a list), or `NULL` if not found.
 #' @keywords internal
-.manifest_prior_stage <- function(run, name) {
+.manifestPriorStage <- function(run, name) {
   if (is.null(run) || !length(run$stages)) {
     return(NULL)
   }
@@ -2559,12 +2554,9 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
 #' Determine which pipeline stages can be safely skipped when resuming
 #'
-#' Looks at the most recent prior run recorded in a manifest and works out
-#' how far into `stage_order` it got before it can be trusted. A stage only
-#' counts as done if every earlier stage in `stage_order` also succeeded ---
-#' later stages depend on earlier ones' DuckDB writes, so a gap partway
-#' through can't be skipped around --- and its recorded output files are
-#' still present on disk.
+#' Checks stages in order against the most recent run. Reuse stops at the
+#' first incomplete stage or missing output because later stages depend on
+#' earlier database writes.
 #'
 #' @param prev_run A single run entry from a manifest's `runs` list, or `NULL`.
 #' @param stage_order Character vector of stage names, in pipeline order.
@@ -2574,11 +2566,11 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #' @return Named logical vector (named by `stage_order`) marking which
 #'   stages are safe to skip.
 #' @keywords internal
-.resume_plan <- function(prev_run, stage_order, parameters = NULL, container_config = NULL) {
+.resumePlan <- function(prev_run, stage_order, parameters = NULL, container_config = NULL) {
   completed <- stats::setNames(rep(FALSE, length(stage_order)), stage_order)
 
   for (name in stage_order) {
-    stage <- .manifest_prior_stage(prev_run, name)
+    stage <- .manifestPriorStage(prev_run, name)
 
     if (is.null(stage) || !identical(stage$status, "success")) {
       break
@@ -2613,7 +2605,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 }
 
 # To distinguish multiple manifests in the same bug directory
-.manifest_find_latest <- function(
+.manifestFindLatest <- function(
     dataset_path,
     require_success = TRUE
 ) {
@@ -2696,7 +2688,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return A manifest object with `path` and `run_index`.
 #' @keywords internal
-.manifest_resume <- function(
+.manifestResume <- function(
     manifest_path,
     base_dir = ".",
     hash_files = FALSE
@@ -2716,14 +2708,14 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
   )
 
   # Is this manifest any good?
-  .manifest_validate(manifest)
+  .manifestValidate(manifest)
 
   if (is.null(manifest$runs)) {
     manifest$runs <- list()
   }
 
   run <- list(
-    run_id = .manifest_run_id(),
+    run_id = .manifestRunID(),
     status = "running",
     started_at = as.character(Sys.time()),
     finished_at = NA_character_,
@@ -2734,9 +2726,9 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
       version = R.version.string,
       platform = R.version$platform
     ),
-    git = .manifest_git_info(base_dir),
-    amRdata_source = .manifest_amrdata_source(),
-    packages = .manifest_package_versions(),
+    git = .manifestGitInfo(base_dir),
+    amRdata_source = .manifestAmRdataSource(),
+    packages = .manifestPackageVersions(),
     stages = list(),
     events = list()
   )
@@ -2770,15 +2762,15 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 ###########################
 
 # Map host paths under mounted root to container path
-#' .to_container()
+#' .convert2ContainerPath()
 #'
 #' Used for OS-agnostic mapping of Docker directories and mount paths
 #'
 #' @keywords internal
 #' @examples NULL
-.to_container <- function(x, host_root, container_root = "/work") {
-  host_root_unix <- .docker_path(host_root)
-  x_unix <- .docker_path(x)
+.convert2ContainerPath <- function(x, host_root, container_root = "/work") {
+  host_root_unix <- .getDockerPath(host_root)
+  x_unix <- .getDockerPath(x)
   pattern <- paste0("^", gsub("([\\^$.|?*+(){}\\[\\]\\\\])", "\\\\\\\\\\1", host_root_unix))
   sub(pattern, container_root, x_unix)
 }
@@ -2815,12 +2807,12 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #' annotation coordinates, attributes, or sequence files. FASTA paths are unchanged.
 #'
 #' @keywords internal
-.stripPseudogeneGFFs <- function(panaroo_input_files,
-                                 output_path,
-                                 clean_dir = "gff_clean") {
+.stripPseudogeneGFF <- function(panaroo_input_files,
+                                output_path,
+                                clean_dir = "gff_clean") {
   # Normalize our paths
   panaroo_input_files <- as.character(panaroo_input_files)
-  output_path <- .docker_path(output_path)
+  output_path <- .getDockerPath(output_path)
 
   # Set the directory to place cleaned GFFs into
   clean_root <- file.path(output_path, clean_dir)
@@ -2842,8 +2834,8 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     }
 
     # Read in the files parsed above
-    gff_in <- .docker_path(parts[1])
-    fna_in <- .docker_path(parts[2])
+    gff_in <- .getDockerPath(parts[1])
+    fna_in <- .getDockerPath(parts[2])
 
     # If it didn't read in
     if (!file.exists(gff_in)) {
@@ -2853,7 +2845,6 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
       stop("Missing FNA file: ", fna_in)
     }
 
-    # What we're saving out
     gff_out <- file.path(clean_root, basename(gff_in))
 
     # Read in the GFF lines and fine the comment lined headers
@@ -2880,13 +2871,12 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
       cleaned <- c(gff_lines[is_header], body[keep])
       writeLines(cleaned, gff_out, useBytes = TRUE)
 
-      # We love stats
       n_total <- length(body)
       n_pseudogene <- sum(!keep, na.rm = TRUE)
       n_kept <- sum(keep, na.rm = TRUE)
     }
 
-    # Record what we did and save it into the audit log
+    # Record changes in the audit log.
     audit[[i]] <- tibble::tibble(
       gff_in = gff_in,
       gff_out = gff_out,
@@ -2910,7 +2900,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #' Screen CDS using paired FASTA sequences before Panaroo, which accepts all-X 
 #' translations during preprocessing, then crashes in validation.
 #'
-#' @inheritParams .stripPseudogeneGFFs
+#' @inheritParams .stripPseudogeneGFF
 #' @param clean_dir Subdirectory for changed GFF copies.
 #' @return A list with rewritten \code{panaroo_input_files} and an \code{audit}
 #'   tibble containing one row per removed CDS, including its genome, annotation
@@ -2938,8 +2928,8 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     if (length(parts) != 2L) {
       stop("Broken Panaroo input line: ", out_lines[[i]], call. = FALSE)
     }
-    gff_in <- .docker_path(parts[[1L]])
-    fna_in <- .docker_path(parts[[2L]])
+    gff_in <- .getDockerPath(parts[[1L]])
+    fna_in <- .getDockerPath(parts[[2L]])
     lines <- readLines(gff_in, warn = FALSE)
     rows <- which(!startsWith(lines, "#") & nzchar(trimws(lines)))
     fields <- strsplit(lines[rows], "\t", fixed = TRUE)
@@ -2980,7 +2970,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     if (!any(all_x)) next
 
     removed <- eligible[all_x]
-    gff_out <- file.path(.docker_path(output_path), clean_dir, basename(gff_in))
+    gff_out <- file.path(.getDockerPath(output_path), clean_dir, basename(gff_in))
     dir.create(dirname(gff_out), recursive = TRUE, showWarnings = FALSE)
     writeLines(lines[-rows[removed]], gff_out, useBytes = TRUE)
     attributes <- purrr::map_chr(fields[removed], 9L)
@@ -3029,7 +3019,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 ) {
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
 
-  manifest_path <- .manifest_find_latest(duckdb_path)
+  manifest_path <- .manifestFindLatest(duckdb_path)
 
   if (is.null(manifest_path)) {
     stop(
@@ -3094,7 +3084,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     }
   }
 
-  con <- .amr_connect_dataset_db(
+  con <- .connectDatasetDB(
     duckdb_path,
     read_only = TRUE
   )
@@ -3153,7 +3143,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     )
   }
 
-  specs <- .dyadHmmerSpecs(
+  specs <- .getDyadHMMERSpecs(
     hmmer_databases
   )
 
@@ -3244,7 +3234,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
   result_sql <- paste0(
     "SELECT\n",
-    "      ", .dyadIdSql("d.protein", "d.gene"), " AS dyad,\n",
+    "      ", .buildDyadIDSQL("d.protein", "d.gene"), " AS dyad,\n",
     "      d.protein,\n",
     "      d.gene,\n",
     "      d.dyad_type",
@@ -3268,10 +3258,10 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     tibble::as_tibble()
 }
 
-.amr_resolve_export_orb <- function(path = NULL) {
+.resolveExportORB <- function(path = NULL) {
 
   resolve_working_db <- function(duckdb_path) {
-    paths <- .amr_paths_from_duckdb(
+    paths <- .getDuckDBPaths(
       duckdb_path
     )
 
@@ -3287,7 +3277,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
     if (is.null(path)) {
 
-    bfc <- .amr_bfc()
+    bfc <- .bfc()
 
     resources <- BiocFileCache::bfcquery(
       bfc,
@@ -3299,7 +3289,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     if (!nrow(resources)) {
       stop(
         "No completed amRdata ORBs were found. ",
-        "If you expected one, run runDataProcessing() to complete your ORB.",
+        "If you expected one, run processGenomeFeatures() to complete your ORB.",
         call. = FALSE
       )
     }
@@ -3334,7 +3324,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 
         valid_manifest <- tryCatch(
           {
-            .manifest_validate(manifest)
+            .manifestValidate(manifest)
             TRUE
           },
           error = function(e) FALSE
@@ -3416,7 +3406,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     if (!nrow(candidates)) {
       stop(
         "No completed amRdata ORBs were found. ",
-        "If you expected one, run runDataProcessing() to complete your ORB.",
+        "If you expected one, run processGenomeFeatures() to complete your ORB.",
         call. = FALSE
       )
     }
@@ -3458,7 +3448,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
       choices = choices,
       title = paste0(
         "Select an amRdata dataset (ORB).\n",
-        "Not listed? Run runDataProcessing() to complete your ORB."
+        "Not listed? Run processGenomeFeatures() to complete your ORB."
       )
     )
 
@@ -3511,7 +3501,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
     )
   }
 
-  paths <- .amr_paths_from_dataset_db(
+  paths <- .getDatasetDBPaths(
     path
   )
 
@@ -3545,13 +3535,13 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 # Read the cleaned `metadata` table of an ORB for .generateSummary() and
 # .generatePlots(), plus a default report directory.
 #
-# ORB discovery reuses .amr_resolve_export_orb() (manifests in the
+# ORB discovery reuses .resolveExportORB() (manifests in the
 # BiocFileCache, menu when several exist), and the table is read through the
 # ORB's own `metadata` view, as exportProcessedData() does. The default report
 # directory is the ORB folder itself.
-.readOrbMetadata <- function(path = NULL) {
-  orb_db <- .amr_resolve_export_orb(path)
-  con <- .amr_connect_dataset_db(orb_db, read_only = TRUE)
+.readORBMetadata <- function(path = NULL) {
+  orb_db <- .resolveExportORB(path)
+  con <- .connectDatasetDB(orb_db, read_only = TRUE)
   on.exit(try(DBI::dbDisconnect(con, shutdown = TRUE), silent = TRUE), add = TRUE)
 
   if (!DBI::dbExistsTable(con, "metadata")) {
@@ -3567,7 +3557,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #########################
 #     HMMER helpers     #
 #########################
-#' Validate if a HMM file has old HMMER3 format
+#' Check the header and terminator of an HMMER3 file
 #'
 #' @param hmm_file Path to a `.hmm` file.
 #'
@@ -3575,7 +3565,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'   `HMMER3/f` and ends with `//`), `FALSE` otherwise.
 #'
 #' @keywords internal
-.isValidHmmFile <- function(hmm_file) {
+.isValidHMMFile <- function(hmm_file) {
 
   lines <- tryCatch(
     readLines(hmm_file, warn = FALSE),
@@ -3609,7 +3599,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'   bit score cutoffs, `NA` when the profile does not define them.
 #'
 #' @keywords internal
-.parse_hmmer_profiles <- function(hmm_file, chunk_lines = 100000L) {
+.parseHMMERProfiles <- function(hmm_file, chunk_lines = 100000L) {
   input <- file(hmm_file, open = "r")
   on.exit(close(input), add = TRUE)
 
@@ -3712,8 +3702,8 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return A list containing the sidecar path and BiocFileCache identifiers.
 #' @keywords internal
-.hmmer_profile_cache <- function(hmm_file, database, verbose = FALSE,
-                                 component = NULL) {
+.cacheHMMERProfiles <- function(hmm_file, database, verbose = FALSE,
+                                component = NULL) {
   hmm_file <- normalizePath(hmm_file, mustWork = TRUE)
 
   profile_path <- file.path(
@@ -3750,7 +3740,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
       )
     }
 
-    profiles <- .parse_hmmer_profiles(hmm_file)
+    profiles <- .parseHMMERProfiles(hmm_file)
 
     arrow::write_parquet(
       profiles,
@@ -3764,11 +3754,11 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
   rname_parts <- c(component, "profiles")
   rname_parts <- rname_parts[!is.na(rname_parts) & nzchar(rname_parts)]
 
-  rname <- .amr_bfc_hmmer_rname(
+  rname <- .bfcHMMERRname(
     database,
     component = paste(rname_parts, collapse = "_")
   )
-  rid <- .amr_bfc_register_local(profile_path, rname)
+  rid <- .bfcRegisterLocal(profile_path, rname)
 
   invisible(list(
     path = profile_path,
@@ -3886,7 +3876,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #'
 #' @return `hits` with the saved columns.
 #' @keywords internal
-.hmmerHits <- function(hits) {
+.getHMMERHits <- function(hits) {
   hits |>
     dplyr::mutate(
       profile_coverage = (hmm_to - hmm_from + 1) / qlen,
@@ -3906,7 +3896,7 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 #' @param path Output file path (`.parquet` extension).
 #'
 #' @keywords internal
-.write_compressed_parquet <- function(df, path) {
+.writeCompressedParquet <- function(df, path) {
   arrow::write_parquet(
     df,
     path,
@@ -3917,15 +3907,15 @@ observed_drugs <- if (!is.na(antibiotic_col)) {
 }
 
 # Default persistent cache for shared HMMER databases
-.defaultHmmerDbDir <- function() {
+.getHMMERDBDir <- function() {
   file.path(
-    BiocFileCache::bfccache(.amr_bfc()),
+    BiocFileCache::bfccache(.bfc()),
     "hmmer"
   )
 }
 
-.hmmer_version <- function(docker_image = "staphb/hmmer:3.4",
-    container_config = .createContainerConfig()) {
+.getHMMERVersion <- function(docker_image = "staphb/hmmer:3.4",
+                             container_config = .createContainerConfig()) {
   output <- .runContainerCommand(container_config,
     args = c(
       "run",

@@ -6,13 +6,13 @@
 \usage{
 .buildDBpath(base_dir = ".", user_bacs)
 }
+\value{
+A list containing the dataset directory (\code{db_dir}) and the
+working database path (\code{db_path}).
+}
 \description{
-Compatibility wrapper around \code{.amr_dataset_paths()}.
+Creates the working directory and returns the dataset and database paths.
 Places the per-selection working database at:
 <base_dir>/data/\if{html}{\out{<dataset>}}/work/\if{html}{\out{<abbrev>}}.duckdb
-}
-\details{
-New code should prefer \code{.amr_dataset_paths()} when it needs paths other
-than the working DuckDB!
 }
 \keyword{internal}

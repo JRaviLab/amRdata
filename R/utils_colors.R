@@ -11,7 +11,7 @@ PHENOTYPE_COLORS <- c(
 )
 
 # Categorical palette for metadata plots (hosts, isolation sources, etc.).
-# Use `meta_palette(n)` at call sites rather than referencing META_COLORS
+# Use `.getMetaPalette(n)` at call sites rather than referencing META_COLORS
 # directly, so plots handle more categories than length(META_COLORS) without
 # falling back to NA / gray70.
 META_COLORS <- c(
@@ -30,7 +30,7 @@ META_COLORS <- c(
 #' @return A character vector of `n` hex colors (empty when `n <= 0`).
 #' @keywords internal
 #' @noRd
-meta_palette <- function(n = length(META_COLORS)) {
+.getMetaPalette <- function(n = length(META_COLORS)) {
   if (n <= 0) {
     return(character(0))
   }

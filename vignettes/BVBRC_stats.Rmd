@@ -1,7 +1,6 @@
 ---
 title: "BV-BRC Metadata Statistics"
 author: "Abhirupa Ghosh"
-date: "`r Sys.Date()`"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{BV-BRC Metadata Statistics}
@@ -9,517 +8,164 @@ vignette: >
   %\VignetteEncoding{UTF-8}
 ---
 
-This vignette summarizes the completeness of the bacterial metadata table served by BV-BRC. It pulls the full bacterial-genome metadata dump from BV-BRC via the project's CLI Docker image, normalizes character columns (UTF-8 fixes, whitespace trimming, mapping placeholder strings like `"NA"`, `"unknown"`, and `"not reported"` to actual `NA`s), and reports per-column missingness plus block-level presence/absence for host and geographic fields. The goal is to help decide which BV-BRC columns are worth featurizing downstream.
+Before downloading genomes, check how many records match your species, how
+many have antimicrobial resistance (AMR) data, and how many pass your metadata
+quality criteria. The API search selects genomes recorded as good quality
+with whole-genome shotgun (WGS) or complete status. `checkDataAvailability()`
+returns one row per species name or taxon ID. The default API query runs
+without downloading genome files or starting a container.
 
-## Helper functions
+The live examples need internet access when you run them. The vignette builds
+offline, and the species screening section runs from the bundled snapshot.
 
-The chunk below defines all helpers used in the rest of the vignette:
+## Check one species
 
-- `fetchCompleteBVBRCMetadata()` — calls `docker run --rm danylmb/bvbrc:5.3 p3-all-genomes` twice: once to enumerate the available attributes, then again to pull the full bacterial-genome metadata table with those attributes selected. Returns a tibble with all character columns coerced to UTF-8.
-- `is_placeholder_na()` and `clean_all_char_cols()` — normalize text columns by trimming whitespace, fixing UTF-8 glitches, and treating sentinel strings (`"NA"`, `"unknown"`, `"not reported"`, etc.) as `NA` rather than valid values.
-- `summarize_block()` — computes per-row presence/absence summaries across a group of related columns (e.g. all host columns or all geographic columns).
+Start with *Haemophilus influenzae*. Select a few columns to see how broad the
+collection is and how much of it has AMR data.
 
-```{r functions, echo=FALSE}
-# function to download BVBRC metadata for all Bacteria
-fetchCompleteBVBRCMetadata <- function(
-  image = "danylmb/bvbrc:5.3",
-  verbose = TRUE
-) {
-  if (isTRUE(verbose)) {
-    message("Building attribute list from BV-BRC...")
-  }
+```{r availability, eval=FALSE}
+library(amRdata)
 
-  # Step 1: get cleaned attribute list
- docker_path <- Sys.which("docker")
+species <- "Haemophilus influenzae"
+availability <- checkDataAvailability(user_bacs = species)
 
-  attr_raw <- tryCatch(
-    system2(
-      docker_path,
-      args = c(
-        "run", "--rm", image,
-        "p3-all-genomes", "-f"
-      ),
-      stdout = TRUE,
-      stderr = TRUE
-    ),
-    error = function(e) {
-      stop("Failed to retrieve attribute list.\n", conditionMessage(e))
-    }
+availability |>
+  dplyr::select(
+    query, total_genomes, wgs_genomes, complete_genomes,
+    amr_genomes, amr_records, checkm_available, qc_pass_genomes
   )
-
-  if (length(attr_raw) < 2L) {
-    stop("Attribute list is empty.")
-  }
-
-  ATTRS <- attr_raw[-1]
-  
-  ATTRS <- gsub(
-    " \\((multi|related|derived)\\)$",
-    "",
-    ATTRS
-  )
-  ATTRS <- paste(ATTRS, collapse = ",")
-
-    if (length(ATTRS) == 0L) {
-      stop("Attribute list is empty.")
-    }
-
-    if (isTRUE(verbose)) {
-      message("Fetching BV-BRC bacterial genome metadata (this may take time)...")
-    }
-
-  # Step 2: use ATTRS in main query
-  cmd <- glue::glue(
-    "docker run --rm {image} p3-all-genomes ",
-    "--in superkingdom,Bacteria ",
-    "--attr \"{ATTRS}\""
-  )
-
-  raw_data <- tryCatch(
-    system(cmd, intern = TRUE, ignore.stderr = TRUE),
-    error = function(e) {
-      stop("BV-BRC CLI call failed.\n", conditionMessage(e))
-    }
-  )
-
-  if (length(raw_data) == 0L) {
-    stop("BV-BRC returned no data. The service may be unavailable.")
-  }
-
-  # Step 3: parse safely
-  df <- utils::read.table(
-    text = raw_data,
-    sep = "\t",
-    header = TRUE,
-    fill = TRUE,
-    quote = "",
-    check.names = FALSE,
-    comment.char = "",
-    colClasses = "character"
-  )
-
-  df <- tibble::as_tibble(df) |>
-    dplyr::mutate(dplyr::across(
-      dplyr::everything(),
-      ~ iconv(.x, from = "", to = "UTF-8", sub = "")
-    ))
-
-  if (isTRUE(verbose)) {
-    message(glue::glue("Retrieved {nrow(df)} rows x {ncol(df)} columns."))
-  }
-
-  return(df)
-}
-
-# using API
-
-fetchCompleteBVBRCMetadataAPI <- function(
-    batch_size = 25000,
-    verbose = TRUE
-) {
-
-    base_url <- "https://www.bv-brc.org/api/genome/?superkingdom=Bacteria"
-
-    if (isTRUE(verbose)) {
-        message("Fetching field definitions...")
-    }
-
-    # ------------------------------------------------------------------
-    # Discover available fields
-    # ------------------------------------------------------------------
-
-    resp <- httr2::request(base_url) |>
-        httr2::req_headers(
-            Range = "items=0-1"
-        ) |>
-        httr2::req_perform()
-
-    sample_rec <- jsonlite::fromJSON(
-        httr2::resp_body_string(resp)
-    )
-
-    attrs <- names(sample_rec)
-
-    if (length(attrs) == 0) {
-        stop("Unable to determine genome attributes.")
-    }
-
-    if (isTRUE(verbose)) {
-        message(sprintf("Found %s attributes.", length(attrs)))
-    }
-
-    total_records <- as.numeric(
-        sub(
-            ".*/",
-            "",
-            httr2::resp_headers(resp)[["content-range"]]
-        )
-    )
-
-    if (isTRUE(verbose)) {
-        message(sprintf(
-            "Server reports %s total records.",
-            format(total_records, big.mark = ",")
-        ))
-    }
-
-    # ------------------------------------------------------------------
-    # Download in chunks
-    # ------------------------------------------------------------------
-
-    start <- 0
-    chunk_list <- list()
-    i <- 1
-
-    repeat {
-
-        end <- start + batch_size
-
-        if (isTRUE(verbose)) {
-            message(
-                sprintf(
-                    "Downloading records %s-%s",
-                    format(start, big.mark = ","),
-                    format(end, big.mark = ",")
-                )
-            )
-        }
-
-        resp <- httr2::request(base_url) |>
-            httr2::req_headers(
-                Range = sprintf(
-                    "items=%s-%s",
-                    start,
-                    end
-                )
-            ) |>
-            httr2::req_perform()
-
-        chunk <- jsonlite::fromJSON(
-            httr2::resp_body_string(resp),
-            simplifyDataFrame = TRUE
-        )
-
-        n_chunk <- nrow(chunk)
-
-        if (is.null(n_chunk) || n_chunk == 0) {
-            break
-        }
-
-        chunk_list[[i]] <- chunk
-
-        if (isTRUE(verbose)) {
-            message(
-                sprintf(
-                    "Retrieved %s rows.",
-                    format(n_chunk, big.mark = ",")
-                )
-            )
-        }
-
-        start <- start + n_chunk
-        i <- i + 1
-
-        if (start >= total_records) {
-            break
-        }
-    }
-
-    df <- dplyr::bind_rows(chunk_list) |>
-        tibble::as_tibble() |>
-        dplyr::mutate(
-            dplyr::across(
-                where(is.character),
-                ~ iconv(
-                    .x,
-                    from = "",
-                    to = "UTF-8",
-                    sub = ""
-                )
-            )
-        )
-
-    if (isTRUE(verbose)) {
-        message(
-            sprintf(
-                "Retrieved %s rows x %s columns.",
-                format(nrow(df), big.mark = ","),
-                ncol(df)
-            )
-        )
-    }
-
-    df
-}
-
-# Use your fix_utf8() if defined; otherwise a no-op fallback
-if (!exists("fix_utf8")) {
-  fix_utf8 <- function(x) x
-}
-
-# Tokens that should count as missing for text fields
-missing_tokens <- c(
-  "", " ", "NA", "N/A", "n/a", "na", "null", "Null", "NULL",
-  "unknown", "Unknown", "UNKNOWN",
-  "not provided", "Not provided", "NOT PROVIDED",
-  "not reported", "Not reported", "NOT REPORTED",
-  "unavailable", "Unspecified", "unspecified", "missing"
-)
-
-is_placeholder_na <- function(x) {
-  if (!is.character(x)) {
-    return(rep(FALSE, length(x)))
-  }
-  stringr::str_trim(x) %in% missing_tokens
-}
-
-# Clean ALL character/factor columns in the data frame
-clean_all_char_cols <- function(df) {
-  df |>
-    dplyr::mutate(dplyr::across(
-      tidyselect::where(~ is.character(.x) || is.factor(.x)),
-      ~ {
-        x <- .
-        if (is.factor(x)) x <- as.character(x)
-        if (is.character(x)) {
-          x <- fix_utf8(x)
-          x <- stringr::str_squish(x) # trim + collapse internal spaces
-          x[is_placeholder_na(x)] <- NA # "", "N/A", "unknown", etc. -> NA
-        }
-        x
-      }
-    ))
-}
-
-# Clean ALL List columns in the data frame
-clean_list_col <- function(x) {
-  purrr::map(
-    x,
-    \(z) {
-      if (is.null(z) || length(z) == 0)
-        return(NA_character_)
-
-      z <- as.character(unlist(z))
-      z <- stringr::str_squish(z)
-
-      z[is_placeholder_na(z)] <- NA_character_
-
-      if (all(is.na(z)))
-        return(NA_character_)
-
-      z
-    }
-  )
-}
-
-# --- Block-level summaries ---------------------------------------------------
-summarize_block <- function(df, cols, block_name) {
-  if (length(cols) == 0) {
-    return(tibble::tibble(
-      block = block_name,
-      n_total = nrow(df),
-      n_rows_all_missing = nrow(df),
-      pct_all_missing = 100,
-      n_rows_any_present = 0,
-      pct_any_present = 0
-    ))
-  }
-  df |>
-    dplyr::transmute(
-      .row_any_present = dplyr::if_any(dplyr::all_of(cols), ~ !is.na(.x)),
-      .row_all_missing = dplyr::if_all(dplyr::all_of(cols), is.na)
-    ) |>
-    dplyr::summarise(
-      block = block_name,
-      n_total = dplyr::n(),
-      n_rows_all_missing = sum(.row_all_missing),
-      pct_all_missing = 100 * n_rows_all_missing / n_total,
-      n_rows_any_present = sum(.row_any_present),
-      pct_any_present = 100 * n_rows_any_present / n_total,
-      .groups = "drop"
-    )
-}
 ```
 
-## Compute statistics
+A query on December 21, 2026 returned the following counts. A fresh query may
+return different values.
 
-Here we fetch the BV-BRC bacterial metadata table, clean it, and compute four artifacts that drive the rest of the vignette: `col_stats` (one row per column with totals, missing counts, and distinct non-missing values), `host_block_stats` and `geo_block_stats` (per-block presence summaries across host and geographic columns respectively), and `diag_table` (a focused per-column view of just the host + geo columns).
+| Measure | Count |
+| --- | ---: |
+| Genome records | 1,134 |
+| Whole-genome shotgun (WGS) records | 1,011 |
+| Complete genome records | 123 |
+| Genomes with at least one AMR record | 312 |
+| AMR records | 5,322 |
+| Genomes with both CheckM measurements | 1,134 |
+| Genomes passing metadata quality checks | 1,110 |
 
-```{r stats}
-# download the bvbrc table
-bvbrc <- fetchCompleteBVBRCMetadataAPI()
+`amr_genomes` counts distinct genomes with AMR records. `amr_records` counts
+rows in the AMR data, so one genome can contribute several records. To
+estimate resistance frequency for an antibiotic, use its susceptibility
+results and the number of isolates tested. `wgs_genomes` and
+`complete_genomes` describe the assembly status recorded by BV-BRC.
 
-# Apply to your table
-bvbrc_clean <- clean_all_char_cols(bvbrc)
-list_cols <- names(bvbrc_clean)[sapply(bvbrc_clean, is.list)]
-bvbrc_clean <- bvbrc_clean |>
-  dplyr::mutate(
-    across(all_of(list_cols), clean_list_col)
+## Interpret coverage and metadata quality
+
+Use `total_genomes` as the denominator when comparing coverage across taxa.
+The code returns `NA` percentages for a query with zero matches.
+
+```{r coverage, eval=FALSE}
+availability |>
+  dplyr::transmute(
+    query,
+    pct_with_amr = round(100 * amr_genomes / dplyr::na_if(total_genomes, 0L), 1),
+    pct_with_checkm = round(100 * checkm_available / dplyr::na_if(total_genomes, 0L), 1),
+    pct_passing_qc = round(100 * qc_pass_genomes / dplyr::na_if(total_genomes, 0L), 1)
   )
-
-# Save the table to parquet
-
-flatten_list <- function(x) {
-  purrr::map_chr(
-    x,
-    \(z) {
-      if (is.null(z) || length(z) == 0)
-        return(NA_character_)
-
-      paste(as.character(unlist(z)), collapse = ";")
-    }
-  )
-}
-
-bvbrc_clean <- bvbrc_clean |>
-  dplyr::mutate(
-    dplyr::across(
-      dplyr::all_of(list_cols),
-      flatten_list
-    )
-  )
-
-arrow::write_parquet(
-  bvbrc_clean,
-  "data/bvbrc_clean.parquet",
-  compression = "zstd"
-)
-
-# --- Per-column stats --------------------------------------------------------
-col_stats <- tibble::tibble(column = colnames(bvbrc_clean)) |>
-  dplyr::mutate(
-    n_total = nrow(bvbrc_clean),
-    n_missing = purrr::map_int(column, ~ sum(is.na(bvbrc_clean[[.x]]))),
-    n_present = n_total - n_missing,
-    pct_missing = 100 * n_missing / n_total,
-    n_distinct_non_missing = purrr::map_int(column, ~ dplyr::n_distinct(bvbrc_clean[[.x]], na.rm = TRUE))
-  ) |>
-  dplyr::arrange(dplyr::desc(pct_missing), column)
-
-# --- Define blocks -----------------------------------------------------------
-host_cols <- c(
-  "genome.host_common_name",
-  "genome.host_group",
-  "genome.host_name"
-)
-
-geo_cols <- c(
-  "genome.isolation_source",
-  "genome.geographic_location",
-  "genome.isolation_country",
-  "genome.state_province",
-  "genome.city",
-  "genome.county",
-  "genome.latitude",
-  "genome.longitude"
-)
-
-host_cols <- intersect(host_cols, colnames(bvbrc))
-geo_cols <- intersect(geo_cols, colnames(bvbrc))
-
-host_block_stats <- summarize_block(bvbrc_clean, host_cols, "host")
-geo_block_stats <- summarize_block(bvbrc_clean, geo_cols, "geographic")
-
-# --- Quick diagnostics: check specific columns you care about ----------------
-diag_cols <- unique(c(host_cols, geo_cols))
-diag_table <- tibble::tibble(column = diag_cols) |>
-  dplyr::mutate(
-    n_total = nrow(bvbrc_clean),
-    n_missing = purrr::map_int(column, ~ sum(is.na(bvbrc_clean[[.x]]))),
-    n_present = n_total - n_missing,
-    pct_missing = 100 * n_missing / n_total
-  ) |>
-  dplyr::arrange(dplyr::desc(pct_missing), column)
 ```
 
-## Per-column completeness
+In the example, 27.5% of genome records had AMR data and 97.9% passed metadata
+quality checks. Those percentages summarize the two groups separately. Use
+isolate-level metadata to count genomes meeting both conditions or to assess
+coverage for an individual antibiotic.
 
-The table below shows how complete each column in the BV-BRC bacterial metadata is — sorted with the most sparsely populated columns first. Columns with very high `pct_missing` are unlikely to be useful downstream and may be worth dropping from featurization.
+The default CheckM thresholds are at least 95% completeness and at most 5%
+contamination. When comparing species, use the same thresholds and report them
+alongside the counts. The summary also includes median assembly metrics and the
+earliest and latest reported collection years. To measure how often the
+collection year is recorded, count nonmissing values in the underlying metadata.
 
-```{r col_stats_output}
-cat("\n--- Per-column stats (whole table) ---\n")
-print(col_stats, n = Inf)
-```
+## Potential species for analysis
 
-## Host block summary
+The bundled `species_counts_named` snapshot uses counts from
+`checkDataAvailability()` queries run on December 23, 2026 in batches
+of five. The roster contains 289 bacterial species labels found by joining
+BV-BRC's public AMR phenotype and taxonomy release files. We use those files to find species to query and use the
+API for the counts shown below. Species added to BV-BRC after that release
+may be missing from the roster.
+[BV-BRC public release files](https://www.bv-brc.org/docs/quick_references/ftp.html#release-notes)
 
-Presence of the host-related columns (`host_common_name`, `host_group`, `host_name`) treated as a block. `n_rows_any_present` is the number of rows where at least one host field is populated; `n_rows_all_missing` is the number where every host field is empty.
+The bands use `amr_genomes`, the number of distinct genomes with at least
+one AMR record among the genome records returned by the API query. Small
+datasets have 50–299 genomes, medium datasets have 300–1,250, and large
+datasets have more than 1,250. Counts below 50 stay in the dataset and
+are omitted from the tables below.
 
-```{r host_block_output}
-cat("\n--- Host block stats ---\n")
-print(host_block_stats)
-```
+```{r candidates}
+data("species_counts_named", package = "amRdata")
 
-## Geographic block summary
-
-Same idea as the host block, but across the geographic columns (`isolation_source`, `geographic_location`, `isolation_country`, `state_province`, `city`, `county`, `latitude`, `longitude`).
-
-```{r geo_block_output}
-cat("\n--- Geographic block stats ---\n")
-print(geo_block_stats)
-```
-
-## Diagnostics: per-column breakdown of host + geo
-
-Column-by-column missingness for just the host and geographic fields, so you can see which specific columns drive the block-level numbers above.
-
-```{r diag_output}
-cat("\n--- Diagnostics for host + geo columns ---\n")
-print(diag_table, n = Inf)
-```
-
-## Potential Species for amReh
-```{r priority-pathogens}
-species_counts_for_amreh <- bvbrc_clean |>
-  dplyr::distinct(
-    species,
-    antimicrobial_resistance,
-    genome_id,
-    antimicrobial_resistance_evidence,
-    genome_quality,
-    genome_status,
-    checkm_completeness
-  ) |>
-  dplyr::filter(
-    antimicrobial_resistance_evidence == "AMR Panel",
-    genome_quality == "Good",
-    genome_status %in% c("WGS", "Complete"),
-    as.numeric(checkm_completeness) > 98,
-    !is.na(species),
-    !is.na(antimicrobial_resistance)
-  ) |>
-  dplyr::distinct(species, genome_id) |>
-  dplyr::count(species, name = "genome_count") |>
-  dplyr::filter(
-    genome_count > 20,
-    genome_count < 1000
-  ) |>
-  dplyr::arrange(genome_count)
-
-species_counts_named <- stats::setNames(
-  species_counts_for_amreh$genome_count,
-  species_counts_for_amreh$species
+snapshot <- data.frame(
+  species = names(species_counts_named),
+  amr_genomes = unname(species_counts_named)
 )
-
-save(
-  species_counts_named,
-  file = "data/species_counts_for_amreh.rda"
+snapshot$dataset_size <- cut(
+  snapshot$amr_genomes,
+  breaks = c(49, 299, 1250, Inf),
+  labels = c("small", "medium", "large")
 )
-
-
-
-species_for_amreh <- species_counts_for_amreh |>
-  dplyr::pull(species)
-
-cat(
-  "The recommended list of bacteria to be included in Zenodo are:\n",
-  paste(
-    species_counts_for_amreh$species,
-    species_counts_for_amreh$genome_count,
-    sep = ": ",
-    collapse = "\n"
-  ),
-  "\n"
+snapshot <- snapshot[order(-snapshot$amr_genomes, snapshot$species), ]
+species_by_size <- split(
+  snapshot[c("species", "amr_genomes")],
+  snapshot$dataset_size,
+  drop = FALSE
 )
 ```
 
+### Small datasets
+
+```{r small-species}
+knitr::kable(
+  species_by_size[["small"]],
+  col.names = c("Species", "Genomes with AMR records"),
+  row.names = FALSE,
+  format.args = list(big.mark = ",")
+)
+```
+
+### Medium datasets
+
+```{r medium-species}
+knitr::kable(
+  species_by_size[["medium"]],
+  col.names = c("Species", "Genomes with AMR records"),
+  row.names = FALSE,
+  format.args = list(big.mark = ",")
+)
+```
+
+### Large datasets
+
+```{r large-species}
+knitr::kable(
+  species_by_size[["large"]],
+  col.names = c("Species", "Genomes with AMR records"),
+  row.names = FALSE,
+  format.args = list(big.mark = ",")
+)
+```
+
+A few hundred genomes with AMR data is a useful starting point for
+modeling. These bands help you shortlist a species. They do not tell you
+how many isolates have usable results for the antibiotic you want to
+model or how well the resistant and susceptible outcomes are represented.
+Check both after applying the evidence and quality filters.
+
+Run `checkDataAvailability()` for your species before downloading. BV-BRC
+adds and revises records, so a fresh query may return different counts.
+
+```{r compare-species, eval=FALSE}
+checkDataAvailability(
+  user_bacs = c("Haemophilus influenzae", "Staphylococcus argenteus")
+) |>
+  dplyr::select(query, total_genomes, amr_genomes, checkm_available, qc_pass_genomes)
+```
+
+Once you have a species to work with, the introduction shows how to prepare
+its working database and build an ORB. Open it with
+`vignette("intro", package = "amRdata")`.

@@ -32,8 +32,7 @@ available dataset is selected automatically; when multiple datasets are
 available, an interactive menu is shown.
 
 With \code{complete_remove = TRUE}, the entire dataset directory is permanently
-removed after strict structural validation and interactive confirmation. If your
-directory structure does not conform to expectations, you will have to manually
-delete your data. This is a safety mechanism so you don't accidentally delete
-the photos of your children on your desktop.
+removed after structural validation and interactive confirmation.
+If the directory structure fails validation, the function stops without
+deleting the dataset.
 }

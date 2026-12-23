@@ -71,3 +71,22 @@ nothing. On success it removes the review files. Checks:
 
 Rows for drugs that no cleaned name uses are kept with a warning, or dropped if
 still `TODO`.
+
+## BV-BRC species availability snapshot
+
+`species_availability.csv` records the total, AMR, and metadata quality counts
+returned by `checkDataAvailability()`. The installed dataset
+`species_counts_named` stores the AMR count for each species. The
+`query_input` column records the species name or taxon ID used in the query.
+
+To refresh the counts using the current roster, install this checkout and
+run the following command from the package root. Use a new checkpoint path
+for a new refresh, or reuse an existing checkpoint to resume that refresh.
+
+```sh
+Rscript data_raw/refresh_species_counts.R /path/to/availability-checkpoint.csv
+```
+
+`make_species_counts.R` can create a separate roster from BV-BRC's bulk
+taxonomy and phenotype release files. Pass that roster as the second
+argument to `refresh_species_counts.R` to query an updated set of names.

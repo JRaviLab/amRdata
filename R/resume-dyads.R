@@ -3,8 +3,7 @@
 #' Rebuilds the gene-cluster/protein-cluster pairs and their DuckDB views without
 #' rerunning genome processing, annotations, metadata cleaning, or Parquet export.
 #' Checks that the other files still match the last successful export, then
-#' records the rebuilt ORB in a new run in the existing provenance manifest. This
-#' is likely a development-only function.
+#' records the rebuilt ORB in a new run in the existing provenance manifest.
 #'
 #' @param orb_dir Directory containing the Parquet-backed ORB and its manifest.
 #' @param threads Maximum DuckDB threads for the dyad rebuild (default 4).
@@ -24,20 +23,20 @@ resumeDyads <- function(orb_dir, threads = 4L) {
   if (file.exists(paste0(database, ".wal"))) {
     stop("Close other ORB DuckDB connections before rebuilding dyads.", call. = FALSE)
   }
-  manifest_path <- .manifest_find_latest(database)
+  manifest_path <- .manifestFindLatest(database)
   if (is.null(manifest_path)) {
     stop("No successful provenance manifest was found for this ORB.", call. = FALSE)
   }
 
   previous <- jsonlite::read_json(manifest_path, simplifyVector = FALSE)
-  .manifest_validate(previous)
+  .manifestValidate(previous)
 
   # The final export lists every file amRml expects. Use most recent
   # successful snapshot, not old paths
   exported <- NULL
   for (run in rev(previous$runs %||% list())) {
     if (!identical(run$status, "success")) next
-    stage <- .manifest_prior_stage(run, "clean_metadata_and_export")
+    stage <- .manifestPriorStage(run, "clean_metadata_and_export")
     if (!is.null(stage) && identical(stage$status, "success")) {
       exported <- stage
       break
@@ -109,10 +108,10 @@ resumeDyads <- function(orb_dir, threads = 4L) {
       }, logical(1L))
       if (!is.null(manifest)) {
         try({
-          manifest <- .manifest_artifact(manifest, "amRml_input", "failed",
+          manifest <- .manifestArtifact(manifest, "amRml_input", "failed",
                                          details = list(producer = "amRdata",
                                                         producer_run_id = run_id))
-          .manifest_finish(manifest, status = "failed",
+          .manifestFinish(manifest, status = "failed",
                            error = "Dyad rebuild or ORB validation failed; original files restored if possible.")
         }, silent = TRUE)
       }
@@ -127,7 +126,7 @@ resumeDyads <- function(orb_dir, threads = 4L) {
     }
   }, add = TRUE)
 
-  manifest <- .manifest_resume(
+  manifest <- .manifestResume(
     manifest_path = manifest_path,
     base_dir = dirname(dirname(dirname(orb_dir))),
     hash_files = any(vapply(exported$outputs,
@@ -135,10 +134,10 @@ resumeDyads <- function(orb_dir, threads = 4L) {
   )
   run_id <- manifest$manifest$runs[[manifest$run_index]]$run_id
 
-  manifest <- .manifest_artifact(manifest, "amRml_input", "building",
+  manifest <- .manifestArtifact(manifest, "amRml_input", "building",
                                  details = list(producer = "amRdata",
                                                 producer_run_id = run_id))
-  manifest <- .manifest_stage(manifest, name = "rebuild_dyads", status = "running",
+  manifest <- .manifestStage(manifest, name = "rebuild_dyads", status = "running",
                                inputs = file.path(orb_dir,
                                                  c("genome_gene_protein.parquet",
                                                    "protein_members.parquet")),
@@ -153,15 +152,15 @@ resumeDyads <- function(orb_dir, threads = 4L) {
   # A valid ORB has cluster-pair edges, member and genome provenance, and all
   # the virtual annotation views supported by this dataset's HMMER run
   local({
-    con <- .amr_connect_dataset_db(database, read_only = TRUE)
+    con <- .connectDatasetDB(database, read_only = TRUE)
     on.exit(DBI::dbDisconnect(con), add = TRUE)
     relations <- c("dyads", "dyad_feature", "dyad_protein_cluster",
                    "member_dyads", "genome_dyad", "genome_cluster_dyad")
     for (run in rev(previous$runs %||% list())) {
-      stage <- .manifest_prior_stage(run, "hmmer")
+      stage <- .manifestPriorStage(run, "hmmer")
       if (!is.null(stage) && identical(stage$status, "success")) {
         hmmer_databases <- as.character(unlist(stage$parameters$databases, use.names = FALSE))
-        specs <- .dyadHmmerSpecs(hmmer_databases)
+        specs <- .getDyadHMMERSpecs(hmmer_databases)
         relations <- c(relations, unlist(lapply(specs, function(spec) {
           c(spec$annotation_view, spec$dyad_view)
         }), use.names = FALSE))
@@ -201,7 +200,7 @@ resumeDyads <- function(orb_dir, threads = 4L) {
     }
   })
 
-  manifest <- .manifest_stage(manifest, name = "rebuild_dyads", status = "success",
+  manifest <- .manifestStage(manifest, name = "rebuild_dyads", status = "success",
                                inputs = file.path(orb_dir,
                                                  c("genome_gene_protein.parquet",
                                                    "protein_members.parquet")),
@@ -211,7 +210,7 @@ resumeDyads <- function(orb_dir, threads = 4L) {
   # Record a full, fresh export snapshot in the stage understood by amRml
   parameters <- exported$parameters
   parameters$resumed_from <- "dyads"
-  manifest <- .manifest_stage(manifest,
+  manifest <- .manifestStage(manifest,
     name = "clean_metadata_and_export", status = "success",
     parameters = parameters,
     inputs = file.path(orb_dir, c("genome_gene_protein.parquet", "protein_members.parquet")),
@@ -219,7 +218,7 @@ resumeDyads <- function(orb_dir, threads = 4L) {
     message = "Reused unchanged Parquet exports; rebuilt dyads and finalized the ORB."
   )
 
-  manifest <- .manifest_artifact(manifest, "amRml_input", "ready", details = list(
+  manifest <- .manifestArtifact(manifest, "amRml_input", "ready", details = list(
     producer = "amRdata", producer_run_id = run_id,
     path_mode = "relative_to_manifest", directory = ".",
     parquet_duckdb = basename(database),
@@ -231,7 +230,7 @@ resumeDyads <- function(orb_dir, threads = 4L) {
     dyad_feature_relation = "dyad_feature",
     dyad_hmmer_mapping = "protein_members.member_to_cluster"
   ))
-  manifest <- .manifest_finish(manifest, status = "success")
+  manifest <- .manifestFinish(manifest, status = "success")
   success <- TRUE
   message("Rebuilt dyads and updated ORB manifest: ", manifest_path)
   invisible(list(dyads_parquet = dyads, manifest_path = manifest_path))

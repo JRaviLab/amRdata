@@ -15,7 +15,7 @@
 .BVBRC_PAGE_MAX <- 25000L
 
 # One HTTP request with retry on transient failures.
-.bvbrcApiReq <- function(collection, rql, accept = "application/json") {
+.sendBVBRCRequest <- function(collection, rql, accept = "application/json") {
   url <- sprintf("%s/%s/?%s", .BVBRC_API_BASE, collection, rql)
   httr2::request(url) |>
     httr2::req_headers(Accept = accept) |>
@@ -27,17 +27,17 @@
     )
 }
 
-.bvbrcEnc <- function(x) utils::URLencode(as.character(x), reserved = TRUE)
+.encodeBVBRCQuery <- function(x) utils::URLencode(as.character(x), reserved = TRUE)
 
 # Keyset-paginate a filtered query past the 25k cap. `key` is the unique
 # sort/seek field ("id" for genome_amr, "genome_id" for genome).
-.bvbrcApiFetch <- function(collection, rql_filter, select, key = "id") {
+.fetchBVBRCAPIData <- function(collection, rql_filter, select, key = "id") {
   out <- list()
   last <- ""
   i <- 0L
   repeat {
     seek <- if (nzchar(last)) {
-      sprintf("and(%s,gt(%s,%s))", rql_filter, key, .bvbrcEnc(last))
+      sprintf("and(%s,gt(%s,%s))", rql_filter, key, .encodeBVBRCQuery(last))
     } else {
       rql_filter
     }
@@ -45,7 +45,7 @@
       "%s&select(%s,%s)&sort(+%s)&limit(%d)",
       seek, key, select, key, .BVBRC_PAGE_MAX
     )
-    resp <- httr2::req_perform(.bvbrcApiReq(collection, rql))
+    resp <- httr2::req_perform(.sendBVBRCRequest(collection, rql))
     pg <- jsonlite::fromJSON(httr2::resp_body_string(resp),
       simplifyDataFrame = TRUE
     )
@@ -66,7 +66,7 @@
 }
 
 # Split a vector into chunks of size n (keeps in(...) URLs within length limits).
-.bvbrcChunk <- function(x, n) {
+.chunkBVBRCIDs <- function(x, n) {
   if (length(x) == 0L) {
     return(list())
   }
@@ -76,7 +76,7 @@
 # Ensure every expected field is present (fill missing with NA), coerce to
 # character, order columns, and apply the `prefix.` naming convention that the
 # Docker/p3 parser produces.
-.bvbrcPrefixFill <- function(df, expected, prefix) {
+.fillBVBRCPrefix <- function(df, expected, prefix) {
   df <- as.data.frame(df, stringsAsFactors = FALSE)
   n <- nrow(df) # rep() keeps length right when the query returned 0 rows
   for (f in expected) {
@@ -84,7 +84,7 @@
   }
   df <- df[, expected, drop = FALSE]
   # coerce to character and use "" for missing, matching the Docker/TSV parser
-  # (.parse_bvbrc_tsv yields "" for blank fields, not NA) so the two paths agree.
+  # (.parseBVBRCTSV yields "" for blank fields, not NA) so the two paths agree.
   df[] <- lapply(df, function(x) {
     x <- as.character(x)
     x[is.na(x)] <- ""
@@ -116,9 +116,9 @@
 #'   values are encoded as `""`, and `genome_drug.source` is always empty.
 #'
 #' @keywords internal
-.extractAMRtableApi <- function(genome_ids, abx = "All",
-                                chunk_size = 500L, num_workers = 8L,
-                                verbose = TRUE) {
+.extractAMRtableFromAPI <- function(genome_ids, abx = "All",
+                                    chunk_size = 500L, num_workers = 8L,
+                                    verbose = TRUE) {
   # Full genome_amr field set; computational_method and measurement_unit are
   # populated on live BV-BRC (confirmed against the real API), so both are
   # fetched -- only `source` is consistently absent and gets filled "".
@@ -133,7 +133,7 @@
   # keyset key for genome_amr is "id"; keep genome_id as a data column.
   sel <- paste(setdiff(have, "id"), collapse = ",")
 
-  chunks <- .bvbrcChunk(genome_ids, chunk_size)
+  chunks <- .chunkBVBRCIDs(genome_ids, chunk_size)
   if (isTRUE(verbose)) {
     message("  [api] AMR: ", length(genome_ids), " genomes in ",
       length(chunks), " chunk(s)")
@@ -146,17 +146,17 @@
       } else {
         sprintf(
           ",in(antibiotic,(%s))",
-          paste(vapply(abx, .bvbrcEnc, ""), collapse = ",")
+          paste(vapply(abx, .encodeBVBRCQuery, ""), collapse = ",")
         )
       }
 
       filt <- sprintf(
         "and(in(genome_id,(%s))%s)",
-        paste(vapply(ids, .bvbrcEnc, ""), collapse = ","),
+        paste(vapply(ids, .encodeBVBRCQuery, ""), collapse = ","),
         ab
       )
 
-      .bvbrcApiFetch(
+      .fetchBVBRCAPIData(
         "genome_amr",
         filt,
         sel,
@@ -167,7 +167,7 @@
   )
 
   df <- data.table::rbindlist(parts, fill = TRUE, use.names = TRUE)
-  .bvbrcPrefixFill(df, expected, "genome_drug")
+  .fillBVBRCPrefix(df, expected, "genome_drug")
 }
 
 # --- genome-ID resolution (genome) --------------------------------------------
@@ -175,9 +175,9 @@
 # to Good-quality WGS/Complete genome IDs, and write the `bac_data` table (used by
 # retrieveMetadata()'s summary). Uses the Data API instead of the Docker-built
 # cache, so retrieveMetadata(metadata_method = "api") needs no Docker.
-.resolveGenomeIDsApi <- function(base_dir = ".", user_bacs, 
-                                 num_workers = 8L, verbose = TRUE,
-                                 write_bac_data = TRUE) {
+.resolveGenomeIDsFromAPI <- function(base_dir = ".", user_bacs,
+                                     num_workers = 8L, verbose = TRUE,
+                                     write_bac_data = TRUE) {
   sel <- "genome_name,taxon_id,species,strain"
   parts <- .bvbrcFutureMap(
     user_bacs,
@@ -187,7 +187,7 @@
       key_filter <- if (grepl("^[0-9]+$", ub)) {
         sprintf("eq(taxon_lineage_ids,%s)", ub)
       } else {
-        sprintf("eq(species,%s)", .bvbrcEnc(ub))
+        sprintf("eq(species,%s)", .encodeBVBRCQuery(ub))
       }
 
       filt <- sprintf(
@@ -199,7 +199,7 @@
         message("  [api] resolving genome IDs for '", ub, "'")
       }
 
-      res <- .bvbrcApiFetch(
+      res <- .fetchBVBRCAPIData(
         "genome",
         filt,
         sel,
@@ -234,7 +234,7 @@
     paths <- .buildDBpath(base_dir = base_dir, user_bacs = user_bacs)
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = paths$db_path)
     on.exit(try(DBI::dbDisconnect(con), silent = TRUE), add = TRUE)
-    bac <- .bvbrcPrefixFill(df,
+    bac <- .fillBVBRCPrefix(df,
       c("genome_id", "genome_name", "taxon_id", "species", "strain"),
         "genome"
       )
@@ -247,14 +247,14 @@
 }
 
 # --- genome metadata (genome) -> genome.* -------------------------------------
-.extractGenomeDataApi <- function(genome_ids, fields,
-                                  chunk_size = 500L, num_workers = 8L,
-                                  verbose = TRUE) {
+.extractGenomeDataFromAPI <- function(genome_ids, fields,
+                                      chunk_size = 500L, num_workers = 8L,
+                                      verbose = TRUE) {
   expected <- strsplit(fields, ",", fixed = TRUE)[[1]]
   expected <- unique(c("genome_id", expected))
   sel <- paste(setdiff(expected, "genome_id"), collapse = ",")
 
-  chunks <- .bvbrcChunk(genome_ids, chunk_size)
+  chunks <- .chunkBVBRCIDs(genome_ids, chunk_size)
   if (isTRUE(verbose)) {
     message("  [api] genome metadata: ", length(genome_ids), " genomes in ",
       length(chunks), " chunk(s)")
@@ -264,10 +264,10 @@
     function(ids) {
       filt <- sprintf(
         "in(genome_id,(%s))",
-        paste(vapply(ids, .bvbrcEnc, ""), collapse = ",")
+        paste(vapply(ids, .encodeBVBRCQuery, ""), collapse = ",")
       )
 
-      .bvbrcApiFetch(
+      .fetchBVBRCAPIData(
         "genome",
         filt,
         sel,
@@ -277,5 +277,5 @@
     num_workers = num_workers
   )
   df <- data.table::rbindlist(parts, fill = TRUE, use.names = TRUE)
-  .bvbrcPrefixFill(df, expected, "genome")
+  .fillBVBRCPrefix(df, expected, "genome")
 }

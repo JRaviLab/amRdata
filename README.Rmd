@@ -1,5 +1,7 @@
 ---
-output: github_document
+output:
+  github_document:
+    html_preview: false
 ---
 
 <!-- README.md is generated from README.Rmd. Please edit that file -->
@@ -19,330 +21,445 @@ knitr::opts_chunk$set(
 [![Lifecycle: experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](https://lifecycle.r-lib.org/articles/stages.html#experimental)
 <!-- badges: end -->
 
-**amRdata** is the first package in the [amR suite](https://github.com/JRaviLab/amR) 
-for antimicrobial resistance (AMR) prediction. It takes a user‑provided species or 
-taxon ID, downloads the corresponding genomes and AST (antimicrobial susceptibility testing) data from BV‑BRC (Bacterial and Viral Bioinformatics Resource Center), constructs 
-pangenomes, extracts features at multiple molecular scales, and prepares a unified 
-Parquet‑backed DuckDB file for downstream ML modeling in **amRml**.
+**amRdata** prepares data for studying antimicrobial resistance (AMR) with
+the [amR suite](https://github.com/JRaviLab/amR). It unifies bacterial genome
+annotations, isolate metadata, and antimicrobial susceptibility test (AST) results from
+the Bacterial and Viral Bioinformatics Resource Center (BV-BRC).
 
-The workflow is comprised of 6 primary processes:
+A single isolate may have metadata such as collection year, AST results for
+several antibiotics, and thousands of annotated features. amRdata processes
+these records and stores them in linked tables so you can summarize isolates,
+AST results, and features across multiple scales.
 
-1. BV‑BRC metadata (isolate metadata + AMR phenotypic labels from AST data) →
-2. BV-BRC genomes (sequence data) →
-3. Panaroo pangenome (genes, struct) →
-4. CD‑HIT protein clusters (proteins) →
-5. HMMER protein features (e.g., Pfam domains, COG membership, ARG, and defense system homologs) →
-6. Database formatting
+Starting with a species name or taxon ID, the workflow brings together
+isolate metadata, genome files, gene clusters, pangenome graph structural
+variants, protein clusters, and protein annotations. amRdata stores these results
+in an organized resource bundle (ORB) with Parquet tables, a DuckDB database
+with views over those files, and a manifest describing the provenance and
+settings for the run. Use the ORB for downstream analysis in amRml, for
+visual exploration in amRviz, or to query and export tables for your own
+analysis.
 
+## I want to...
 
-## Overview
-
-**amRdata** includes functions to:
-
-- Query and download bacterial genome data from BV-BRC
-- Acquire paired AST results
-- Extract molecular features across scales:
-  - Gene clusters (Panaroo pangenome analysis)
-  - Structural variants (Panaroo pangenome rearrangements)
-  - Protein clusters (CD-HIT sequence similarity)
-  - Protein domains (Pfam HMMs)
-  - Orthologous groups (COG HMMs)
-  - ARGs (NCBIfam-AMRFinder HMMs)
-  - Defense system homology (DefenseFinder and CasFinder HMMs)
-
-  
-- Store all data in highly efficient Parquet and DuckDB formats
-
-See the [package vignette](https://jravilab.github.io/amRdata/articles/intro.html) for detailed usage.
+- [Build an ORB from a species name](#quick-start)
+- [Explore the package functions](#package-features)
+- [Read the results](#working-with-results)
+- [Export and share tables](#export-and-share-tables)
+- [Find logs, manage storage, and troubleshoot](#performance-and-storage)
 
 ## Installation
 
-```r
-# Install from GitHub
-if (!requireNamespace("remotes", quietly = TRUE))
-    install.packages("remotes")
+amRdata requires R 4.5 or newer. Building the vignettes requires Pandoc.
+To install from GitHub with the vignettes, run
 
-remotes::install_github("JRaviLab/amRdata")
+```r
+if (!requireNamespace("remotes", quietly = TRUE)) install.packages("remotes")
+remotes::install_github("JRaviLab/amRdata", build_vignettes = TRUE)
 ```
+
+To try the API documented in this checkout, run
+`remotes::install_local(".", build_vignettes = TRUE)` from the package root.
 
 ## Quick start
 
-```r
+Here, we create an ORB containing counts, features, and metadata for
+*Aliarcobacter butzleri*, an emerging Gram-negative bacterial pathogen.
+Run the example from a project directory where you can write files.
+Downloads require internet access, and the first run can download several
+gigabytes of reference databases. Feature processing requires Docker,
+Apptainer, or Singularity. For a walkthrough of the files and outputs,
+see the [introduction vignette](vignettes/intro.Rmd).
 
+```{r species-to-orb, eval=FALSE}
 library(amRdata)
 
-# Step 1: Check BV-BRC data availability for bacteria of your choice
-checkDataAvailability(
-  user_bacs = c("Shigella flexneri", "Shigella sonnei", "Helicobacter pylori")
-)
+species <- "Aliarcobacter butzleri"
+checkDataAvailability(user_bacs = species)
 
-# Step 2: Download and prepare genomes with paired AST data from BV-BRC
-prepareGenomes(
-  user_bacs = c("Shigella flexneri"),
-  method    = "ftp",   # or "cli"
-  verbose   = TRUE
-)
+prepared <- prepareGenomes(user_bacs = species, method = "ftp")
+if (is.null(prepared)) {
+  stop("No working dataset was prepared. Check the preparation messages.")
+}
+processGenomeFeatures(duckdb_path = prepared$duckdb_path)
 
-# Step 3: Run full feature extraction (Panaroo → CD-HIT → HMMER → metadata cleaning)
-runDataProcessing(
-  duckdb_path = "data/Shigella_flexneri/work/Sfl.duckdb",
-  threads     = 16
-)
-
-# A final Parquet-backed DuckDB is created:
-#   data/Shigella_flexneri/orb/Sfl_parquet.duckdb
+orb_dir <- file.path(dirname(dirname(prepared$duckdb_path)), "orb")
+list.files(orb_dir)
 ```
 
-This DuckDB database contains data for feature presence/absence and counts across scales in genome-by-feature matrices, as well as all available sample metadata. These feature matrices are then used in **amRml**, or exported and used through:
+`prepareGenomes()` indexes the downloaded files in a working database
+under `work/`. `processGenomeFeatures()` writes the analysis-ready
+tables, DuckDB views, and manifest to the sibling `orb/` directory.
+The function returns file paths for use in scripts. You can call it
+without assigning the return value and use the same files on disk.
+For a shorter walkthrough that stops after CD-HIT and a Parquet export,
+see the [protein-clustering vignette](vignettes/protein-clustering.Rmd).
 
-```r
-# Optional — Step 4: Export your data in tabular format
-# For basic stats and metadata
-exportTables(
-  duckdb_path = "data/Shigella_flexneri/work/Sfl.duckdb",
-  export_formats = "csv"
-)
+Keep the entire `orb/` directory together to share it or use it in
+amRml or amRviz. After a successful run, `removeLocalFiles()` can tidy up
+intermediate files such as downloaded genomes. By default, it retains the
+ORB and export directories.
 
-# For all features and phenotypes after data processing
-exportProcessedData(
-  duckdb_path = "data/Shigella_flexneri/work/Sfl.duckdb",
-  amr_phenotype_mode = "separate",
-  export_formats = c("csv", "parquet", "xlsx"),
-  export_sequences = TRUE
-)
+> **A small teaching dataset.** Our *A. butzleri* run prepared 21 genomes.
+> That is enough to demonstrate the workflow and too few for reliable AMR
+> modeling. The December 23, 2026 BV-BRC query found 298 genomes in total,
+> of which 22 had AMR records. Use the [bundled species counts](#data-availability-and-curation)
+> to shortlist a species, then run `checkDataAvailability()` for the bug
+> you want to study. For modeling, we recommend starting with at least a
+> few hundred genomes with AMR data. Check how many isolates have usable
+> results for each antibiotic and whether both resistant and susceptible
+> outcomes are well represented after filtering.
 
+### Let amRdata find the dataset
+
+In an interactive R session, you can call `processGenomeFeatures()`
+after `prepareGenomes(species)` and leave out `duckdb_path`.
+
+```{r discover-dataset, eval=FALSE}
+processGenomeFeatures()
 ```
+
+amRdata uses BiocFileCache to find prepared datasets by their registered
+manifests. It uses the only match if there is one and asks you to choose
+if several are available. For batch jobs or to select
+a specific dataset directly, pass `prepared$duckdb_path` as shown above.
 
 ## Package features
 
-### Data curation
-1. BV‑BRC data access
+### Data availability and curation
 
-**amRdata** calls the BV-BRC database through its API and FTP server by default,
-but can also utilize the BV‑BRC CLI (via Docker). It is an all-in-one method to
-fetch:
+`checkDataAvailability()` summarizes the available records for each requested
+taxon. The summary distinguishes the total genome count, the availability of
+AMR data, and the number of records passing metadata quality checks.
+These counts can differ. A genome record may lack AST results, and a
+metadata record alone does not establish that all its files are present.
 
-- Genome metadata
-- AMR phenotype data
-- Genome assemblies (`.fna`, `.faa`, `.gff`)
+Use `species_counts_named` to see which dataset sizes are available
+without making a live query. The December 23, 2026 snapshot uses
+`checkDataAvailability()` to count distinct genomes with an AMR record
+for each species in the catalogue. The table groups species with at least 50 genomes. The bundled
+vector also includes species below that threshold.
 
-Users can query and fetch data through the functions:
-
+```{r counts}
+data("species_counts_named", package = "amRdata")
+band <- cut(
+  species_counts_named,
+  breaks = c(49, 299, 1250, Inf),
+  labels = c("Small (50–299)", "Medium (300–1,250)", "Large (>1,250)")
+)
+knitr::kable(as.data.frame(table(dataset_size = band), responseName = "species"))
 ```
-checkDataAvailability()
-prepareGenomes()
-```
-`prepareGenomes()` is a wrapper around these two steps, which can also be called on their own:
 
-```
-retrieveMetadata()
-retrieveGenomes()
-```
+The [BV-BRC metadata statistics vignette](vignettes/BVBRC_stats.Rmd#potential-species-for-analysis)
+lists the species in each band and explains how the catalogue was built.
+The [availability CSV](data_raw/species_availability.csv) also includes
+total genome and metadata quality counts. Use the snapshot for shortlisting and check the live results for your
+species and antibiotics of interest.
 
-If the BV-BRC CLI is used instead of the default API, BV-BRC metadata is cached 
-automatically using [BiocFileCache](https://bioconductor.org/packages/BiocFileCache/)
-to speed up subsequent CLI-based queries (run `BiocFileCache::bfccache()` to find
-its location on disk).
+Try a fresh query for your own species before downloading genomes.
 
-The package interfaces with BV-BRC to access bacterial genome sequences and antimicrobial susceptibility testing data 
-either using API/FTP or the BV-BRC CLI in a Docker container [danylmb/bvbrc:5.3](https://hub.docker.com/r/danylmb/bvbrc/tags) for accessibility:
-
-- Query isolate metadata with flexible filtering
-- Download genome files (`.fna`, `.faa`, `.gff`)
-- Retrieve AST results linking genotypes to phenotypes
-- Apply quality control filters (assembly quality, metadata completeness)
-
-### Feature extraction
-
-Through a single user-friendly runner function `runDataProcessing()`, features are 
-extracted from downloaded genomes over multiple complementary molecular scales.
-Use `resume = TRUE` to skip Panaroo, CD-HIT, and/or HMMER stages that already completed
-successfully in a previous run, and `export_tabular_data = TRUE` to export human-readable
-tables automatically when processing finishes:
-
-#### 1. Gene clusters
-Panaroo is executed inside a Docker container, [staphb/panaroo:1.7.0](https://hub.docker.com/r/staphb/panaroo/tags) using `runPanaroo2Duckdb()` (run on its own, or as part of `runDataProcessing()`).
-
-Our pangenome creation approach:
-
-- Allows end-to-end single pangenome runs
-- Offers parallelized multi-batch pangenomes for large isolate sets (>5,000 genomes)
-  - Merges batches automatically (`panaroo_split_jobs = TRUE`)
-- Generates gene presence/absence and count matrices per isolate
-- Identifies structural variants (gene triplets indicating genome rearrangements)
-
-#### 2. Protein clusters
-CD-HIT is executed inside a Docker container, [weizhongli1987/cdhit:4.8.1](https://hub.docker.com/r/weizhongli1987/cdhit/tags) using `CDHIT2duckdb()` (run on its own, or as part of `runDataProcessing()`).
-
-Our protein clustering approach:
-
-- Clusters proteins across all isolates from BV-BRC `.faa` files
-- Creates protein presence/absence and count matrices per isolate
-- Saves cluster names and annotations
-
-#### 3. HMMER features
-HMMER is executed inside a Docker container, [staphb/hmmer](https://hub.docker.com/r/staphb/hmmer/tags) using `HMMER2duckdb()` (run on its own, or as part of `runDataProcessing()`).
-
-Our protein feature annotation approach:
-
-- Automatically configures 4 HMMER databases for use
-  - Pfam domain homology
-  - Cluster of orthologous groups (COG) homology
-  - Antimicrobial resistance gene (ARG) homology (NCBIfam-AMRFinder)
-  - Bacterial defense system homology (DefenseFinder and CasFinder models)
-- Runs parallelized and containerized annotations
-- Filters hits with the cutoffs each profile's curators define
-  - Pfam, AMRFinder, DefenseFinder, and CasFinder: curated bit score cutoffs (`GA`, or `TC` for AMRFinder)
-  - Profiles without a curated cutoff: fallback E-value and profile coverage (`hmmer_fallback_evalue`, `hmmer_fallback_coverage`)
-  - COG: E-value ≤ `cog_evalue` (default 1e-4, as used by NCBI), keeping the best hit per protein region
-  - Unfiltered hits are saved, so cutoffs can be changed without rerunning HMMER
-- Maps HMMER feature presence/absence and counts to genomes and proteins
-- Provides multiple functional annotation layers
-
-#### 4. Data cleaning and storage
-Final data formatting and storage are executed using `cleanMetaData()` and `cleanData()`.
-
-Our final data storage script:
-
-- Harmonizes drug names, classes, and countries in BV-BRC metadata
-- Generates temporal bins to stratify analysis across time
-- Summarizes AMR information across the dataset
-  - Metadata summary reports and plots can be regenerated at any time with `writeMetadataReports()`
-- Builds protein-gene dyads (`buildDyadFeatureMap()`) linking each CD-HIT protein cluster to its Panaroo gene cluster
-  - Unpaired (orphan) clusters are kept and flagged by `dyad_type`
-  - Dyads can be rebuilt for an existing dataset with `resumeDyads()` without rerunning feature extraction
-  - Export them with `exportProcessedData(export_dyads = TRUE)`
-- Writes all data into highly compressed data structures
-  - **Parquet**: Binary, columnar storage for large matrices
-    - These can be made human-readable by calling `arrow::read_parquet` or by
-      using `exportTables()` and `exportProcessedData()`
-  - **DuckDB**: SQL-queryable database for rapid filtering of linked Parquets
-
-## Workflow example
-An example of the minimal commands needed to download and process all data and metadata 
-for _Shigella flexneri_ genomes with paired AST metadata. 
-
-```
+```{r favorite-species, eval=FALSE}
 library(amRdata)
-
-# 1. Download & filter genomes
-prepareGenomes(user_bacs = "Shigella flexneri")
-
-# 2. Run multi-scale feature extraction
-runDataProcessing(duckdb_path = "data/Shigella_flexneri/work/Sfl.duckdb")
-
-# This completes an amRdata analysis! 
-# Data are saved and ready for use. 
-# For example, to view final metadata and features in human-readable format: 
-
-exportProcessedData(duckdb_path = "data/Shigella_flexneri/work/Sfl.duckdb", 
-                    export_formats = c("tsv", "xlsx", "parquet"))
+checkDataAvailability(user_bacs = "Haemophilus influenzae")
 ```
 
-### A cautionary note about BV-BRC accession IDs
-When reading exported tables, remember that BV-BRC accession IDs are distinguished
-by trailing zeroes! This means 1280.10 and 1280.100 are different genomes, but
-many programs will automatically truncate trailing zeroes without warning the user.
+| Function | What it returns |
+| --- | --- |
+| `retrieveMetadata()` | The working database path and the name of the metadata table |
+| `retrieveGenomes()` | IDs with a complete set of local genome files |
+| `prepareGenomes()` | The working database path in `$duckdb_path`, the table name `files`, and optionally the loaded tables in `$data` |
 
-Parquet is a highly efficient, quick file format, and it also avoids this behavior!
-We recommend Parquet wherever possible, but as a compressed, binary format, they
-need special handling to be human-readable. See below.
+`prepareGenomes()` combines metadata retrieval, file transfer, and indexing.
+Its two method arguments control different parts of the process.
 
-### Reading binary Parquet files
+| Argument | Default | Role |
+| --- | --- | --- |
+| `metadata_method` | `"api"` | Retrieves metadata through the BV-BRC Data API |
+| `method` | `"ftp"` | Transfers genome files over explicit FTPS using the system `curl` command |
+
+Both arguments also accept `"cli"` for the BV-BRC command-line interface.
+The CLI metadata backend uses a shared DuckDB cache managed by BiocFileCache.
+The API makes direct requests. The file index records paths to nucleotide
+sequences (`.fna`), protein sequences (`.faa`), and annotations (`.gff`).
+The working database stores the index and associated metadata.
+
+Metadata quality checks use fields such as assembly completeness and
+contamination. The availability summary reports coverage, and
+`prepareGenomes()` applies its evidence and quality filters to select
+the isolates to download. The selected set can shrink again if an isolate lacks a
+complete set of files. The completed bundle includes `selected_genomes.parquet`
+for the analysis cohort and `genome_file_qc.parquet` for file-related exclusions.
+
+### Feature tables and annotations
+
+`processGenomeFeatures()` manages the processing stages and records their
+settings and status in the manifest. Its return value includes the working
+database path, the completed database path in `$parquet_duckdb_path`, the
+progress log in `$log_path`, and the reports written in `$report_files`.
+
+| Function | What the tables describe |
+| --- | --- |
+| `extractPangenomeFeatures()` | Panaroo gene clusters, names, counts per genome, and pangenome graph structural variants |
+| `extractProteinFeatures()` | CD-HIT protein clusters, their members, representative sequences, and counts per genome |
+| `annotateProteins()` | HMMER profile matches and counts grouped by annotation database |
+| `cleanMetadata()` | Standardized drug names, drug classes, country names, and isolate metadata |
+| `cleanGenomeData()` | Processed tables stored as Parquet files and accessible through DuckDB views |
+| `buildDyadFeatureMap()` | Relationships between gene clusters, protein clusters, and their annotations |
+
+#### Gene clusters and pangenome graph structural variants
+
+Panaroo builds a pangenome from the genome annotations. Its gene clusters
+group related genes across isolates. The `gene_count` table records how
+many copies of each cluster occur per genome, and `gene_names` connects
+cluster IDs to annotations. amRdata imports structural presence/absence
+from Panaroo into `gene_struct` in the working database. The completed
+ORB exposes those pangenome graph structural variants through the
+`struct` view and `struct.parquet`.
+
+#### Protein clusters
+
+CD-HIT groups related proteins from the downloaded protein FASTA files.
+`protein_count` stores the counts per isolate, `protein_members` maps
+proteins to their clusters. Representative sequences are available as
+`protein_cluster_seq` in the working database and `protein_seqs` in the ORB. A count of two means the cluster occurs twice in a genome.
+A presence summary counts that genome once.
+
+#### Protein annotations
+
+HMMER matches proteins to reference profiles. Pfam annotates protein domains,
+and COG groups orthologous proteins. AMRFinder adds resistance-related
+annotations, while DefenseCas includes DefenseFinder and CasFinder models.
+An annotation describes a match to a reference profile. The metadata table
+records the susceptibility test results and their associated evidence.
+
+#### Metadata and the completed bundle
+
+`cleanMetadata()` standardizes drug names, drug classes, and country names,
+and groups collection years into time bins. `cleanGenomeData()` writes
+compressed Parquet tables and creates the DuckDB views used to query them.
+
+`buildDyadFeatureMap()` relates protein clusters to gene clusters. The
+`dyad_type` field distinguishes `paired`, `gene_only`, and `protein_only`
+records. Use that field to identify unpaired clusters because cluster
+identifiers can contain the separator used in a dyad ID. `resumeDyads()`
+can rebuild the map for an existing ORB. Use `export_dyads = TRUE` in
+`exportProcessedData()` to include the dyad annotation table.
+
+### Requirements by task
+
+Reading existing tables, exporting files, and generating reports run in R.
+Live BV-BRC queries and transfers require network access. Install and
+start Docker, or make Apptainer or Singularity available on your system.
+The container images supply the external tools. API metadata queries and
+FTPS transfers use the system and R clients, while the CLI backend uses
+a container. DuckDB and Arrow are installed as R dependencies. The `container_backend`, `container_images`,
+and `container_cache` arguments are documented in `?prepareGenomes`.
+For runtime details, see [container support](doc/docker_dependencies.md).
+
+The image repositories document the available tags for the
+[BV-BRC CLI](https://hub.docker.com/r/danylmb/bvbrc/tags),
+[Panaroo](https://hub.docker.com/r/staphb/panaroo/tags),
+[CD-HIT](https://hub.docker.com/r/weizhongli1987/cdhit/tags), and
+[HMMER](https://hub.docker.com/r/staphb/hmmer/tags).
+The dataset manifest records the settings used for a particular run.
+
+## Working with results
+
+### Where files live
+
+`base_dir` is the project root. amRdata creates a directory for each dataset
+under `data/`. A typical project contains the following files. The
+`exports/` directory is used for optional table exports.
+
+```text
+data/<dataset>/
+├── genomes/
+├── work/
+│   ├── <id>.duckdb
+│   └── <id>.txt
+├── orb/
+│   ├── <id>_parquet.duckdb
+│   ├── metadata.parquet
+│   ├── gene_count.parquet
+│   ├── protein_count.parquet
+│   ├── dyads.parquet
+│   ├── manifest_*.json
+│   └── <id>_processing.log
+└── exports/
 ```
-# To read Parquet files in R
-library(arrow)
 
-# To read gene cluster counts recorded per isolate
-Sfl_gene_counts <- arrow::read_parquet("data/Shigella_flexneri/exports/gene_count.parquet")
-  
-# To connect gene cluster IDs to their annotated names
-Sfl_gene_names <- arrow::read_parquet("data/Shigella_flexneri/exports/gene_names.parquet")
+The working database holds intermediate tables. The completed DuckDB file
+contains views that read the Parquet files alongside it. **Copy the entire
+`orb/` directory** when sharing a completed dataset. A copy of the DuckDB
+file alone lacks the data behind those views.
+
+### Reading count tables
+
+The gene and protein count tables use a sparse, long format. Each row
+identifies a genome, a cluster, and a nonzero count. For a genome and
+cluster represented in the dataset, an absent combination means zero.
+A missing metadata field represents an unknown value.
+
+The following example shows how three stored rows represent four possible
+genome–cluster combinations.
+
+```{r sparse}
+counts <- data.frame(
+  genome_id = c("100.10", "100.10", "100.100"),
+  gene = c("A", "B", "B"),
+  value = c(2L, 1L, 1L)
+)
+xtabs(value ~ genome_id + gene, data = counts)
 ```
 
-Some newer IDEs like Positron support loading human-readable Parquet files by default.
+Cluster A occurs twice in one genome. Cluster B occurs once in each of two
+genomes. Both have two copies in total. For large tables, keep the long
+format and select the rows or columns needed for the analysis.
 
-## Data requirements
+### Read Parquet tables in R
 
-### External dependencies
+You can open an individual table with Arrow and inspect its columns. This
+example uses `orb_dir` from the quick start.
 
-The package uses established bioinformatics tools, each run inside a Docker
-container that is pulled automatically. You do not need to install these manually:
-
-- **Panaroo** (≥1.7.0): Pangenome analysis
-- **CD-HIT** (≥4.8.1): Protein clustering
-- **HMMER** (≥3.4): Protein feature annotation
-- **BV‑BRC CLI**: Optional alternative to the default API/FTP data access
-
-DuckDB and Arrow (Parquet) are installed automatically as R package dependencies.
-
-### System requirements
-
-The package requires:
-
-- An internet connection to access BV-BRC data and metadata
-- A local Docker installation
-  - Containers for internal tools are pulled automatically and do not require configuration
-  - Make sure Docker is running before you start processing data!
-- Sufficient storage for databases, downloaded files, and processed output (we recommend 50GB+)
-  - These analyses can produce very large amounts of data
-  - For taxa with >5,000 genomes, disk space can easily exceed 100GB!
-- Multicore processing and sufficient (16GB+) RAM are highly recommended
-  - Species with many isolates may run poorly or fail to complete on older hardware
-
-### Output
-
-Feature matrices' dimensions depend on the species:
-
-- Rows: Number of isolates (typically <10,000)
-- Columns: Number of features (ballpark estimates)
-  - Genes: 5,000-50,000
-  - Proteins: 5,000-50,000
-  - Pfam domains: 500-10,000
-  - Structural variants: 1,000-10,000
-
-## Performance
-
-Processing times vary by species and isolate count:
-
-- Data download: 0-1 hours
-- Pangenome construction: 0-6 hours
-- Protein clustering: 0-3 hours
-- Protein feature annotation: 0-2 hours
-- Total: 1-12 hours for a complete species analysis
-
-- These numbers will all vary greatly based on isolate number, genome complexity, and available hardware.
-- Parallelization significantly reduces processing time when multiple cores are available.
-- If a `future::multisession` error occurs mid-run (e.g. after reinstalling the package or while developing it), restart your R session fully before retrying. An orphaned background worker process can leave a stale lock on the local DuckDB caches in your [BiocFileCache](https://bioconductor.org/packages/BiocFileCache/) directory (find it with `BiocFileCache::bfccache()`), which can produce inconsistent results on the next run that look like a data or QC bug but are actually just leftover session state.
-- `runDataProcessing()`/`runPanaroo2Duckdb()` default `panaroo_refind_mode` to `"off"` rather than Panaroo's own default. Refinding recovers gene calls that annotation tools missed, but its search can take substantially longer (or in rare cases fail to complete within 6+ hours) when a genome carries a cluster of CDS with internal stop codons — a condition existing genome-quality metadata (CheckM completeness/contamination, consistency scores, quality flags) does not flag. This default trades some gene-recovery accuracy for predictable runtime; set `panaroo_refind_mode = "default"` to restore Panaroo's normal behavior.
-
-### Integration with amR suite
-
-**amRdata** is designed to work seamlessly with other **amR** packages:
-
-```r
-library(amRdata)
-library(amRml)
-library(amRviz)
-
-# 1. Curate data
-prepareGenomes("Shigella flexneri")
-runDataProcessing()
-
-# 2. Train models
-runModelingWorkflow()
-
-# 3. Visualize 
-launch_dashboard()
+```{r read-counts, eval=FALSE}
+gene_counts <- arrow::read_parquet(file.path(orb_dir, "gene_count.parquet"))
+gene_names <- arrow::read_parquet(file.path(orb_dir, "gene_names.parquet"))
+head(gene_counts)
+head(gene_names)
 ```
 
-## Related packages
+Use the DuckDB views when you need to select rows or columns across
+multiple tables. Counts stay in long format on disk, so a wide
+genome-by-feature matrix can require substantially more memory.
 
-- [amR](https://github.com/JRaviLab/amR): Suite metapackage
-- [amRml](https://github.com/JRaviLab/amRml): ML for AMR prediction
-- [amRviz](https://github.com/JRaviLab/amRviz): Interactive dashboard
+### Reports and denominators
+
+`writeMetadataReports()` reads cleaned metadata from a completed ORB.
+For a script, supply the ORB directory explicitly. The optional `out_path`
+sets the report destination. By default, reports go in `orb/`.
+
+- `amr_metadata_summary.md` summarizes isolates, test results, completeness,
+  and counts by antibiotic and class.
+- `amRdata_exploratory_plots.pdf` shows distributions by year, geography,
+  and sample source alongside summaries of the test results.
+
+Three isolates tested against two antibiotics each contribute six results.
+Reports require susceptibility results with a recorded phenotype. The
+summary flags per-antibiotic and per-class percentages based on fewer
+than ten observations. Check
+the returned paths to see which reports were written during the call.
+
+## Export and share tables
+
+| Source | Function | Destination argument |
+| --- | --- | --- |
+| Working DuckDB in `work/` | `exportTables()` | `output_dir` |
+| Completed ORB | `exportProcessedData()` | `output_path` |
+
+Both functions support CSV, TSV, Parquet, and XLSX. Excel export requires
+`writexl`. Parquet preserves column types. When importing CSV or TSV,
+read identifier columns as character strings to preserve trailing zeroes.
+
+The following examples use the paths from the [quick start](#quick-start).
+The first reads the working metadata into R. The second exports the
+completed metadata in two formats.
+
+```{r exports, eval=FALSE}
+working <- exportTables(
+  duckdb_path = prepared$duckdb_path,
+  tables = "metadata", load_tables = TRUE, export_tables = FALSE
+)
+head(working$data$metadata)
+
+exported <- exportProcessedData(
+  duckdb_path = orb_dir,
+  tables = "metadata", export_formats = c("tsv", "parquet")
+)
+list.files(exported$output_path)
+```
+
+BV-BRC accessions such as `100.10` and `100.100` can refer to different
+isolates. Numeric conversion collapses these values into one. Keep IDs as
+text when opening the TSV in a spreadsheet.
+
+Use `$tables` to check which requested tables were selected and `$files`
+to count the files written by `exportTables()`. A partially matching request
+can omit an unknown table name. The default summary inventories the
+database, including tables outside the selection. Its `tables_exported` metric counts files, so a single table
+written in two formats contributes two to that count.
+
+For completed datasets, `exportProcessedData()` can write a separate wide
+phenotype table or include those columns in genome-level count exports.
+Sequence and dyad tables have separate export options. See
+`?exportProcessedData` for the available settings.
+
+## Performance and storage
+
+Disk and memory use depend on the number of isolates, the size of the
+annotations, and the tables selected for export. Allow room for downloaded
+sequences, container images, reference databases, intermediate outputs,
+and the completed bundle. Exports take additional space, especially if
+you request multiple formats. Stage runtimes vary with the isolate count,
+available cores, disk speed, and whether images and databases are cached.
+
+`processGenomeFeatures()` uses `threads` as the shared CPU budget.
+The manifest and processing log record which stages completed. With
+`resume = TRUE`, the package can reuse completed Panaroo, CD-HIT, and HMMER
+stages in order from the most recent attempt when the relevant settings
+match and the recorded files exist. Metadata cleaning and Parquet export run
+again. Set `export_tabular_data = TRUE` to request the default tabular
+exports on completion.
+
+`exportTables()` reads each selected table into memory. With `load_tables = TRUE`, the returned
+list holds all selected tables. Limit the selection with `tables` or
+exclude large tables with `skip_tables`.
+
+| Situation | Where to look |
+| --- | --- |
+| FTPS transfers failed | `data/<dataset>/genomes/download.log` records successes and failures by pass and includes an example error when available. The progress counter advances for both successful and failed attempts. |
+| A run stopped early | The processing log records progress. The manifest records stage status and the settings used for the run. |
+| A merge was interrupted | `?resumePanarooMerge` describes the completed batches and provenance needed for recovery. |
+| A completed bundle needs a refreshed dyad map | `?resumeDyads` describes validation and the manifest entry for the rebuild. |
+| An export has fewer tables than expected | Compare requested names with `$tables` and check the source database. |
+| A copied database cannot open its views | Check that its Parquet files are present in the same bundle. |
+
+`removeLocalFiles()` checks the completed bundle and asks for confirmation
+before removing intermediate files. The default cleanup retains `orb/`
+and `exports/`. **Complete removal permanently deletes the dataset.**
+`removeLocalDatabases()` manages shared caches, which can affect multiple
+projects. Check the selected paths before confirming deletion.
+
+## Integration with the amR suite
+
+The finished ORB is the handoff between packages. Use **amRml** to analyze
+the feature tables and model susceptibility outcomes. Use **amRviz** to
+explore isolate metadata and available model results in the dashboard.
+
+The packages use BiocFileCache to discover dataset manifests across the
+suite. The registry points to files on disk. amRdata uses it to find the
+working database, amRml uses it to find a usable completed ORB, and
+amRviz can use it to locate completed bundles for visualization.
+If you move or share a bundle, supply its `orb/` directory directly.
+See the [amRml documentation](https://github.com/JRaviLab/amRml) and
+[amRviz documentation](https://github.com/JRaviLab/amRviz) for the
+downstream workflows.
+
+Developers can find the [function naming guide](dev/function_renaming.md)
+and the [contribution and testing instructions](.github/CONTRIBUTING.md)
+in the source repository.
+
+## Learn more
+
+* [Introduction](vignettes/intro.Rmd) walks through genome preparation,
+  the completed ORB, and metadata reports.
+* [From a species name to protein clusters](vignettes/protein-clustering.Rmd)
+  covers basic curation, CD-HIT, and Parquet export.
+* [BV-BRC metadata statistics](vignettes/BVBRC_stats.Rmd) shows how to
+  check genome and AMR metadata availability and shortlist species.
+* With vignettes installed, run `browseVignettes("amRdata")`.
 
 ## Citation
+
 If you use `amRdata` in your research, please cite:
 
 > Ghosh A^, Brenner EP^, Boyer EA, McKim AP, Vang CK, Wolfe EP, Mayer D, Lesiyon RL, Ravi J.
@@ -359,7 +476,7 @@ We welcome contributions! Please see [CONTRIBUTING.md](.github/CONTRIBUTING.md) 
 
 ## Reporting issues
 
-Report bugs and request features at: https://github.com/JRaviLab/amRdata/issues
+[Report a bug or request a feature](https://github.com/JRaviLab/amRdata/issues).
 
 ## License
 

@@ -5,7 +5,7 @@
 \alias{cleaned_bvbrc_countries}
 \title{Cleaned BV-BRC country names}
 \format{
-A data frame
+A data frame with \code{raw_country}, \code{n}, \code{raw_entry} and \code{clean_name}.
 }
 \source{
 Internal reference data

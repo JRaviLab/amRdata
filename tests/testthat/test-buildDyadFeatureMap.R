@@ -27,14 +27,14 @@ test_that("buildDyadFeatureMap() errors when no provenance manifest is found", {
   )
 })
 
-test_that(".dyadIdSql() gives a non-NULL ID for paired and orphan dyads", {
+test_that(".buildDyadIDSQL() gives a non-NULL ID for paired and orphan dyads", {
   con <- DBI::dbConnect(duckdb::duckdb())
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
 
   ids <- DBI::dbGetQuery(
     con,
     paste0(
-      "SELECT ", .dyadIdSql(), " AS dyad FROM (VALUES ",
+      "SELECT ", .buildDyadIDSQL(), " AS dyad FROM (VALUES ",
       "('P1', 'G1'), ('P2', NULL), (NULL, 'G3')) t(protein, gene)"
     )
   )$dyad

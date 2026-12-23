@@ -17,8 +17,7 @@
 Invisibly returns the number of parsed member records.
 }
 \description{
-Reads CD-HIT cluster file in bounded chunks so Big Data (tm) never needs to be
-materialized as one R object. The staging file is consumed immediately by
-DuckDB and neatly deleted by \code{\link[=CDHIT2duckdb]{CDHIT2duckdb()}}.
+Reads the cluster file in chunks to limit memory use.
+\code{\link[=extractProteinFeatures]{extractProteinFeatures()}} deletes the staging file after import into DuckDB.
 }
 \keyword{internal}

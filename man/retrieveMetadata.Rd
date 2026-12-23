@@ -93,7 +93,7 @@ A list with:
 \description{
 Queries BV-BRC for AMR or microtrait metadata for genomes corresponding to user inputs.
 Results are written to a per-selection DuckDB at:
-<base_dir>/data/<bug_dir>/\if{html}{\out{<abbrev>}}.duckdb
+<base_dir>/data/<bug_dir>/work/\if{html}{\out{<abbrev>}}.duckdb
 Tables written:
 \itemize{
 \item amr_phenotype

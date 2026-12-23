@@ -18,6 +18,5 @@ Invisibly, the paths to the rebuilt dyads and manifest.
 Rebuilds the gene-cluster/protein-cluster pairs and their DuckDB views without
 rerunning genome processing, annotations, metadata cleaning, or Parquet export.
 Checks that the other files still match the last successful export, then
-records the rebuilt ORB in a new run in the existing provenance manifest. This
-is likely a development-only function.
+records the rebuilt ORB in a new run in the existing provenance manifest.
 }

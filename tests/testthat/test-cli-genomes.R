@@ -8,7 +8,7 @@ test_that("CLI downloads keep the first ID and validate zero-exit output files",
   requested_ids <- ids
   local_mocked_bindings(
     .prepareContainerImages = function(config, ...) config,
-    .pick_shell = function(...) "bash",
+    .pickShell = function(...) "bash",
     .runContainerCommand = function(config, args, ...) {
       calls <<- calls + 1L
       expect_match(tail(args, 1L), "--nohead --col 1", fixed = TRUE)
@@ -22,15 +22,15 @@ test_that("CLI downloads keep the first ID and validate zero-exit output files",
       "downloaded"
     }
   )
-  expect_true(.cli_dump_fastas_gto_chunk("image", out, ids, "test", tries = 1L))
+  expect_true(.cliDumpFASTAsGTOChunk("image", out, ids, "test", tries = 1L))
   expect_true(all(file.exists(file.path(out, paste0(ids, ".fna")))))
   expect_true(all(file.exists(file.path(out, paste0(ids, ".PATRIC.faa")))))
-  expect_true(.cli_dump_fastas_gto_chunk("image", out, ids, "test", tries = 1L))
+  expect_true(.cliDumpFASTAsGTOChunk("image", out, ids, "test", tries = 1L))
   expect_identical(calls, 1L)
   unlink(file.path(out, paste0(ids[[1]], ".gto")))
   requested_ids <- ids[[1]]
   emitted <- TRUE
-  expect_error(.cli_dump_fastas_gto_chunk("image", out, ids, "test", tries = 1L), "624.102")
+  expect_error(.cliDumpFASTAsGTOChunk("image", out, ids, "test", tries = 1L), "624.102")
   expect_true(any(grepl("service returned no genomes", readLines(file.path(out, "download_chunk_test.log")))))
 })
 
@@ -56,7 +56,7 @@ test_that("GFF chunk script exports and remaps a local fixture", {
   on.exit(unlink(fixture$out, recursive = TRUE), add = TRUE)
   local_mocked_bindings(
     .prepareContainerImages = function(config, ...) config,
-    .pick_shell = function(...) "bash",
+    .pickShell = function(...) "bash",
     .runContainerCommand = function(config, args, ...) {
       script <- tail(args, 1L)
       script <- gsub("/usr/bin/rast-export-genome", fixture$exporter, script, fixed = TRUE)
@@ -64,7 +64,7 @@ test_that("GFF chunk script exports and remaps a local fixture", {
       system2("/bin/bash", c("-lc", shQuote(script)), stdout = TRUE, stderr = TRUE)
     }
   )
-  expect_true(.cli_export_gff_chunk("image", fixture$out, fixture$id, "test", tries = 1L))
+  expect_true(.cliExportGFFChunk("image", fixture$out, fixture$id, "test", tries = 1L))
   gff <- readLines(file.path(fixture$out, paste0(fixture$id, ".PATRIC.gff")))
   expect_match(gff[[2]], "^internal\\t")
 })
@@ -76,17 +76,17 @@ test_that("GFF chunk failures retain stderr and cannot report success", {
   writeLines(c("#!/bin/sh", "echo 'annotation service unavailable' >&2", "exit 1"), fixture$exporter)
   local_mocked_bindings(
     .prepareContainerImages = function(config, ...) config,
-    .pick_shell = function(...) "bash",
+    .pickShell = function(...) "bash",
     .runContainerCommand = function(config, args, ...) {
       script <- gsub("/usr/bin/rast-export-genome", fixture$exporter, tail(args, 1L), fixed = TRUE)
       script <- gsub("/out/", paste0(fixture$out, "/"), script, fixed = TRUE)
       suppressWarnings(system2("/bin/bash", c("-lc", shQuote(script)), stdout = TRUE, stderr = TRUE))
     }
   )
-  expect_error(.cli_export_gff_chunk("image", fixture$out, fixture$id, "test", tries = 1L), "exit status 1")
+  expect_error(.cliExportGFFChunk("image", fixture$out, fixture$id, "test", tries = 1L), "exit status 1")
   expect_true(any(grepl("annotation service unavailable", readLines(file.path(fixture$out, "gff_chunk_test.log")))))
   expect_match(readLines(file.path(fixture$out, "gff_chunk_test.stderr.txt")), "EXPORT_FAIL_GFF")
   unlink(file.path(fixture$out, paste0(fixture$id, ".gto")))
-  expect_error(.cli_export_gff_chunk("image", fixture$out, fixture$id, "missing", tries = 1L), "exit status 1")
+  expect_error(.cliExportGFFChunk("image", fixture$out, fixture$id, "missing", tries = 1L), "exit status 1")
   expect_match(readLines(file.path(fixture$out, "gff_chunk_missing.stderr.txt")), "MISSING_GTO")
 })

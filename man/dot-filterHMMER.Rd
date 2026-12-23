@@ -29,7 +29,7 @@ files, and where the \verb{protein_<database>.parquet} files are written.}
 for the DefenseFinder and CasFinder searches.}
 
 \item{profiles}{Named character vector of profile metadata Parquet files (from
-\code{\link[=.hmmer_profile_cache]{.hmmer_profile_cache()}}), named by searched database: \code{Pfam}, \code{COG},
+\code{\link[=.cacheHMMERProfiles]{.cacheHMMERProfiles()}}), named by searched database: \code{Pfam}, \code{COG},
 \code{AMRFinder}, \code{DefenseFinder}, \code{CasFinder}. They carry the \code{GA}/\code{TC} cutoffs
 and the profile descriptions.}
 
@@ -56,8 +56,8 @@ when neither curated cutoff is present. Default: \code{1e-3}.}
 Invisibly returns the annotation Parquet file of each database.
 }
 \description{
-Applies the hit cutoffs to the unfiltered hits saved by \code{\link[=.runHMMER]{.runHMMER()}} and
-\code{\link[=.defenseHMMER]{.defenseHMMER()}}, then writes one annotation Parquet file and DuckDB table
+Applies the hit cutoffs to the unfiltered hits saved by \code{\link[=.searchHMMERDBs]{.searchHMMERDBs()}} and
+\code{\link[=.searchDefenseCas]{.searchDefenseCas()}}, then writes one annotation Parquet file and DuckDB table
 per database (\verb{protein_<database>}). Because the unfiltered hits are kept,
 this can be run again with other cutoffs without re-running HMMER. Filtering
 runs in DuckDB, so the full hit table never has to fit in R memory.

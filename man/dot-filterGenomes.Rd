@@ -13,6 +13,11 @@
 )
 }
 \arguments{
+\item{user_bacs}{Character vector. Species and/or taxon IDs (e.g.
+\code{c("Shigella sonnei", "624")}).}
+
+\item{base_dir}{Character. Project root directory. Default \code{"."}.}
+
 \item{evidence_mode}{Character. One of:
 "lab_only"   (default) -> only laboratory evidence
 "lab_or_comp"          -> laboratory OR computational evidence; if the
@@ -20,6 +25,10 @@ evidence column is NA/blank, a laboratory typing
 method or computational method must be present
 "comp_only"            -> only computational evidence
 "any"                  -> no AMR required (from genome_data; Good only)}
+
+\item{verbose}{Logical. Print persistent console status messages.}
+
+\item{fallback_to_bvbrc_cache}{Allow the local cache as a fallback when metadata is missing.}
 }
 \value{
 A path to a DuckDB database and table_name = "filtered"

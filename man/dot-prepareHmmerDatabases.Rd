@@ -29,8 +29,7 @@ press the prepared databases. Default: \code{"staphb/hmmer:3.4"}.}
 
 \item{hmmer_db_url}{EXPERIMENTAL. Character or \code{NULL}. URL used to download
 a custom HMMER database when \code{databases} contains a name outside the
-built-in database definitions. Custom database support has NOT YET BEEN
-VALIDATED and is not part of the current, supported workflow.}
+built-in database definitions. Custom databases are currently unsupported.}
 
 \item{verbose}{Logical. Print status messages while checking, downloading,
 combining, and pressing databases. Default: \code{TRUE}.}

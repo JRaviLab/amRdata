@@ -5,7 +5,7 @@
 \alias{drug_class}
 \title{Drug class mappings}
 \format{
-A data frame
+A data frame with \code{drug} and \code{drug_class}.
 }
 \source{
 Internal reference data

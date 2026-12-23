@@ -57,7 +57,7 @@ available BV-BRC genomes and summarizes genome metadata, AMR phenotype
 availability, collection years, genome statistics, and metadata QC.
 }
 \details{
-Metadata can be retrieved through the BV-BRC Data API or the legacy CLI/cache
+Metadata can be retrieved through the BV-BRC Data API or the CLI/cache
 workflow.
 }
 \keyword{internal}

@@ -10,7 +10,7 @@ species <- "Morganella morganii"
 
 # Fix the genome set so BOTH methods pull the same genomes (isolates the
 # download comparison from any ID-resolution differences).
-ids <- amRdata:::.resolveGenomeIDsApi(
+ids <- amRdata:::.resolveGenomeIDsFromAPI(
   base_dir = tempfile(), user_bacs = species, overwrite = TRUE, verbose = FALSE
 )
 ids <- utils::head(ids, 30)
