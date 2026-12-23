@@ -1,0 +1,110 @@
+---
+title: "From a species name to protein clusters"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{From a species name to protein clusters}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+This walkthrough checks what is available for *Aliarcobacter butzleri*,
+prepares its genome files, clusters the proteins with CD-HIT, and exports
+one representative sequence per cluster to Parquet. The outputs are a
+working database and a table you can inspect in R. For the full workflow
+that produces an organized resource bundle (ORB), see
+`vignette("intro", package = "amRdata")`.
+
+Run the examples in order from a project directory where you can write
+files. You need internet access for BV-BRC and Docker for the CD-HIT
+example below. amRdata also supports Apptainer and Singularity. The code
+is displayed without running during the vignette build.
+
+## 1. Check data availability
+
+```{r availability, eval=FALSE}
+library(amRdata)
+
+species <- "Aliarcobacter butzleri"
+availability <- checkDataAvailability(user_bacs = species)
+availability
+```
+
+This queries BV-BRC metadata and reports how many genomes are available,
+how many have antimicrobial resistance (AMR) data, and how many pass
+metadata quality checks. It does not transfer genome files. The final
+download count can differ from the availability summary because preparation
+applies its selection criteria and checks that each isolate has a complete
+set of files.
+
+## 2. Prepare the genome files
+
+```{r prepare, eval=FALSE}
+prepared <- prepareGenomes(user_bacs = species, method = "ftp")
+if (is.null(prepared)) {
+  stop("No working dataset was prepared. Check the preparation messages.")
+}
+prepared$duckdb_path
+```
+
+By default, `prepareGenomes()` uses the BV-BRC Data API for metadata and
+explicit FTPS for file transfers. The downloaded nucleotide FASTA,
+protein FASTA, and annotation files go into `genomes/`. The DuckDB in
+`work/` holds the metadata and a `files` table that indexes the
+downloaded files. The next step uses the protein FASTA paths in that
+table.
+
+## 3. Cluster proteins with CD-HIT
+
+```{r cluster, eval=FALSE}
+extractProteinFeatures(
+  duckdb_path = prepared$duckdb_path,
+  threads = 2L,
+  container_backend = "docker"
+)
+```
+
+CD-HIT groups related protein sequences and chooses a representative for
+each cluster. amRdata writes CD-HIT files under `cd-hit/` and adds tables
+to the existing working database. `protein_cluster_seq` holds the
+representatives, `protein_members` maps input proteins to their clusters,
+and `protein_count` records counts per genome.
+
+## 4. Export representatives and summarize sequence lengths
+
+```{r export, eval=FALSE}
+exported <- exportTables(
+  duckdb_path = prepared$duckdb_path,
+  tables = "protein_cluster_seq",
+  export_formats = "parquet",
+  include_summary = FALSE,
+  load_tables = TRUE
+)
+
+representatives <- exported$data$protein_cluster_seq
+exported$files[["protein_cluster_seq.parquet"]]
+nrow(representatives)
+summary(nchar(representatives$sequence))
+```
+
+`exportTables()` writes `protein_cluster_seq.parquet` in the dataset's
+`exports/` directory. With `load_tables = TRUE`, it also returns the table
+in R. The row count gives the number of representatives, and the length
+summary describes those representatives in amino acids. To summarize all
+input proteins or to count copies per genome, use the membership or count
+tables as appropriate.
+
+### Example output
+
+In a fresh run against BV-BRC, all 21 selected genomes downloaded
+successfully. The exported Parquet file contained **6,528 representative
+sequences**. Reading it back yielded the following length summary in
+amino acids.
+
+```text
+   Min. 1st Qu.  Median    Mean 3rd Qu.    Max.
+   23.0   131.0   245.0   302.9   395.0  3889.0
+```
+
+The values can change as the records available in BV-BRC change.
+This small cohort illustrates the clustering and export steps. To compare
+species with more AMR data, see `vignette("BVBRC_stats", package = "amRdata")`.

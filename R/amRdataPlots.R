@@ -10,7 +10,7 @@
 # become NA, the year and class-count columns become numeric, optional columns
 # that older exports lack are added as NA so downstream code can test for them,
 # and `drug_abbr` falls back to the antibiotic name.
-.prepReportMetadata <- function(metadata) {
+.prepareReportMetadata <- function(metadata) {
   required <- c(
     "genome.genome_id", "genome_drug.antibiotic",
     "genome_drug.resistant_phenotype"
@@ -60,7 +60,7 @@
 # One row per genome, for anything that should count isolates rather than
 # genome x drug results (countries, sources, MDR, ...). Genome-level fields are
 # constant within a genome, so the first non-missing value is taken.
-.genomeLevelMetadata <- function(metadata) {
+.getGenomeLevelMetadata <- function(metadata) {
   first_val <- function(x) x[!is.na(x)][1]
   metadata |>
     dplyr::group_by(genome.genome_id) |>
@@ -79,7 +79,7 @@
 # Collapse to one call per genome x drug class (Resistant > Intermediate >
 # Susceptible), so a class counts once per isolate however many of its drugs
 # were tested.
-.classCalls <- function(metadata) {
+.summarizeClassCalls <- function(metadata) {
   metadata |>
     dplyr::filter(!is.na(drug_class)) |>
     dplyr::group_by(genome.genome_id, drug_class, class_abbr) |>
@@ -94,7 +94,7 @@
 }
 
 # Resistant / Intermediate / Susceptible counts and % resistant per group.
-.phenotypeCounts <- function(df, ...) {
+.countPhenotypes <- function(df, ...) {
   df |>
     dplyr::group_by(...) |>
     dplyr::summarise(
@@ -107,14 +107,14 @@
     dplyr::mutate(pct_resistant = Resistant / Total)
 }
 
-.speciesLabel <- function(metadata) {
+.getSpeciesLabel <- function(metadata) {
   sp <- sort(unique(stats::na.omit(metadata$genome.species)))
   if (length(sp)) paste(sp, collapse = ", ") else "unknown species"
 }
 
-.fmtInt <- function(x) format(x, big.mark = ",", trim = TRUE, scientific = FALSE)
-.fmtPct <- function(x, digits = 1) sprintf(paste0("%.", digits, "f%%"), 100 * x)
-.pctAxis <- function(x) paste0(round(100 * x), "%")
+.formatInteger <- function(x) format(x, big.mark = ",", trim = TRUE, scientific = FALSE)
+.formatPercent <- function(x, digits = 1) sprintf(paste0("%.", digits, "f%%"), 100 * x)
+.formatPercentAxis <- function(x) paste0(round(100 * x), "%")
 .tidyLabel <- function(x) gsub("_", " ", x, fixed = TRUE)
 
 
@@ -151,14 +151,14 @@
 .generateSummary <- function(duckdb_path = NULL,
                              out_path = NULL
 ) {
-  resolved <- .readOrbMetadata(duckdb_path)
+  resolved <- .readORBMetadata(duckdb_path)
   to_orb <- is.null(out_path)
   if (to_orb) out_path <- resolved$out_path
 
   if (nrow(resolved$metadata) == 0) {
     stop("The output table is empty. Please check your query or input data.")
   }
-  metadata <- .prepReportMetadata(resolved$metadata)
+  metadata <- .prepareReportMetadata(resolved$metadata)
   if (nrow(metadata) == 0) {
     stop("No susceptibility results with a resistance phenotype were found.")
   }
@@ -166,7 +166,7 @@
   if (!dir.exists(out_path)) dir.create(out_path, recursive = TRUE, showWarnings = FALSE)
   md_path <- file.path(out_path, "amr_metadata_summary.md")
 
-  genomes <- .genomeLevelMetadata(metadata)
+  genomes <- .getGenomeLevelMetadata(metadata)
   n_genomes <- nrow(genomes)
   n_results <- nrow(metadata)
 
@@ -195,8 +195,8 @@
     }
     out <- tibble::tibble(
       counts[[1]],
-      .fmtInt(counts$Isolates),
-      .fmtPct(counts$Isolates / sum(counts$Isolates))
+      .formatInteger(counts$Isolates),
+      .formatPercent(counts$Isolates / sum(counts$Isolates))
     )
     names(out) <- c(header, "Isolates", "Share")
     md_tbl(out, align = c("l", "r", "r"))
@@ -208,12 +208,12 @@
     has_i <- any(counts$Intermediate > 0)
     out <- tibble::tibble(key_label)
     if (!is.null(extra)) out <- tibble::tibble(key_label, extra)
-    out$Resistant <- .fmtInt(counts$Resistant)
-    if (has_i) out$Intermediate <- .fmtInt(counts$Intermediate)
-    out$Susceptible <- .fmtInt(counts$Susceptible)
-    out$Total <- .fmtInt(counts$Total)
+    out$Resistant <- .formatInteger(counts$Resistant)
+    if (has_i) out$Intermediate <- .formatInteger(counts$Intermediate)
+    out$Susceptible <- .formatInteger(counts$Susceptible)
+    out$Total <- .formatInteger(counts$Total)
     out$pct <- paste0(
-      .fmtPct(counts$pct_resistant),
+      .formatPercent(counts$pct_resistant),
       ifelse(counts$Total < .REPORT_MIN_N, "*", "")
     )
     out
@@ -224,7 +224,7 @@
   has_low_n <- FALSE
 
   lines <- c(
-    sprintf("# AMR summary report for *%s*", .speciesLabel(metadata)),
+    sprintf("# AMR summary report for *%s*", .getSpeciesLabel(metadata)),
     "",
     sprintf("_Generated %s by amRdata._", format(Sys.Date(), "%Y-%m-%d")),
     ""
@@ -241,25 +241,25 @@
 
   overview <- tibble::tribble(
     ~Metric, ~Value,
-    "Isolates (unique genomes)", .fmtInt(n_genomes),
-    "Susceptibility results (genome x antibiotic)", .fmtInt(n_results),
-    "Antibiotics", .fmtInt(dplyr::n_distinct(metadata$genome_drug.antibiotic)),
-    "Resistant results", sprintf("%s (%s)", .fmtInt(n_res), .fmtPct(n_res / n_results)),
+    "Isolates (unique genomes)", .formatInteger(n_genomes),
+    "Susceptibility results (genome x antibiotic)", .formatInteger(n_results),
+    "Antibiotics", .formatInteger(dplyr::n_distinct(metadata$genome_drug.antibiotic)),
+    "Resistant results", sprintf("%s (%s)", .formatInteger(n_res), .formatPercent(n_res / n_results)),
     "Isolates resistant to at least one antibiotic",
     sprintf(
-      "%s (%s)", .fmtInt(sum(genomes$any_resistant)),
-      .fmtPct(mean(genomes$any_resistant))
+      "%s (%s)", .formatInteger(sum(genomes$any_resistant)),
+      .formatPercent(mean(genomes$any_resistant))
     ),
     "Collection years",
     if (length(years)) sprintf("%d to %d", min(years), max(years)) else "Not recorded",
-    "Countries", if (n_countries) .fmtInt(n_countries) else "Not recorded",
-    "Publications", .fmtInt(length(pmids))
+    "Countries", if (n_countries) .formatInteger(n_countries) else "Not recorded",
+    "Publications", .formatInteger(length(pmids))
   )
   if (has_class) {
     overview <- tibble::add_row(
       overview,
       Metric = "Antibiotic classes",
-      Value = .fmtInt(dplyr::n_distinct(metadata$drug_class, na.rm = TRUE)),
+      Value = .formatInteger(dplyr::n_distinct(metadata$drug_class, na.rm = TRUE)),
       .after = 3
     )
   }
@@ -269,7 +269,7 @@
     overview <- tibble::add_row(
       overview,
       Metric = "Multidrug resistant isolates (3 or more classes)",
-      Value = sprintf("%s (%s)", .fmtInt(n_mdr), .fmtPct(n_mdr / n_known)),
+      Value = sprintf("%s (%s)", .formatInteger(n_mdr), .formatPercent(n_mdr / n_known)),
       .after = which(overview$Metric == "Isolates resistant to at least one antibiotic")
     )
   }
@@ -282,8 +282,8 @@
   )
   completeness <- tibble::tibble(
     Field = c("Collection year", "Isolation country", "Isolation source", "Host"),
-    `Isolates with a value` = .fmtInt(n_with),
-    Coverage = .fmtPct(n_with / n_genomes)
+    `Isolates with a value` = .formatInteger(n_with),
+    Coverage = .formatPercent(n_with / n_genomes)
   )
   lines <- c(
     lines, "## Data completeness", "",
@@ -293,7 +293,7 @@
   )
 
   ## Per antibiotic ----------------------------------------------------------
-  drug_counts <- .phenotypeCounts(metadata, genome_drug.antibiotic, drug_abbr, drug_class) |>
+  drug_counts <- .countPhenotypes(metadata, genome_drug.antibiotic, drug_abbr, drug_class) |>
     dplyr::arrange(dplyr::desc(Total), genome_drug.antibiotic)
   has_low_n <- has_low_n || any(drug_counts$Total < .REPORT_MIN_N)
   drug_out <- rate_tbl(
@@ -313,8 +313,8 @@
 
   ## Per class ----------------------------------------------------------------
   if (has_class) {
-    calls <- .classCalls(metadata)
-    class_counts <- .phenotypeCounts(calls, drug_class, class_abbr) |>
+    calls <- .summarizeClassCalls(metadata)
+    class_counts <- .countPhenotypes(calls, drug_class, class_abbr) |>
       dplyr::arrange(dplyr::desc(Total), drug_class)
     has_low_n <- has_low_n || any(class_counts$Total < .REPORT_MIN_N)
     class_out <- rate_tbl(
@@ -347,8 +347,8 @@
       `Resistant classes` = ifelse(
         mdr$n_classes == 0, "0 (susceptible to all tested)", as.character(mdr$n_classes)
       ),
-      Isolates = .fmtInt(mdr$Isolates),
-      Share = .fmtPct(mdr$Isolates / sum(mdr$Isolates))
+      Isolates = .formatInteger(mdr$Isolates),
+      Share = .formatPercent(mdr$Isolates / sum(mdr$Isolates))
     )
     lines <- c(
       lines, "## Multidrug resistance", "",
@@ -362,8 +362,8 @@
     if (nrow(profiles)) {
       prof_out <- tibble::tibble(
         `Resistance profile (class abbreviations)` = gsub("_", " + ", profiles$profile, fixed = TRUE),
-        Isolates = .fmtInt(profiles$Isolates),
-        Share = .fmtPct(profiles$Isolates / sum(genomes$n_classes > 0, na.rm = TRUE))
+        Isolates = .formatInteger(profiles$Isolates),
+        Share = .formatPercent(profiles$Isolates / sum(genomes$n_classes > 0, na.rm = TRUE))
       )
       lines <- c(
         lines, "### Most common resistance profiles", "",
@@ -387,9 +387,9 @@
   if (nrow(year_counts)) {
     year_out <- tibble::tibble(
       Year = as.character(year_counts$genome.collection_year),
-      Isolates = .fmtInt(year_counts$Isolates),
-      Entries = .fmtInt(year_counts$Entries),
-      `% resistant` = .fmtPct(year_counts$Resistant / year_counts$Entries)
+      Isolates = .formatInteger(year_counts$Isolates),
+      Entries = .formatInteger(year_counts$Entries),
+      `% resistant` = .formatPercent(year_counts$Resistant / year_counts$Entries)
     )
     lines <- c(
       lines, "## Collection years", "",
@@ -411,16 +411,16 @@
     shown <- utils::head(country_counts, 15)
     country_out <- tibble::tibble(
       Country = shown$genome.isolation_country,
-      Isolates = .fmtInt(shown$Isolates),
-      Entries = .fmtInt(shown$Entries),
-      `% resistant` = .fmtPct(shown$Resistant / shown$Entries)
+      Isolates = .formatInteger(shown$Isolates),
+      Entries = .formatInteger(shown$Entries),
+      `% resistant` = .formatPercent(shown$Resistant / shown$Entries)
     )
     lines <- c(lines, "## Isolation countries", "")
     if (nrow(country_counts) > nrow(shown)) {
       lines <- c(lines, sprintf(
         "Top %d of %d countries; the other %d account for %s isolates.", nrow(shown),
         nrow(country_counts), nrow(country_counts) - nrow(shown),
-        .fmtInt(sum(country_counts$Isolates[-seq_len(nrow(shown))]))
+        .formatInteger(sum(country_counts$Isolates[-seq_len(nrow(shown))]))
       ), "")
     }
     lines <- c(lines, md_tbl(country_out, align = c("l", "r", "r", "r")), "")
@@ -442,8 +442,8 @@
     dplyr::count(method, name = "Entries", sort = TRUE)
   lab_out <- tibble::tibble(
     `Laboratory method` = lab$method,
-    Entries = .fmtInt(lab$Entries),
-    Share = .fmtPct(lab$Entries / sum(lab$Entries))
+    Entries = .formatInteger(lab$Entries),
+    Share = .formatPercent(lab$Entries / sum(lab$Entries))
   )
   lines <- c(
     lines, "## Laboratory methods", "",
@@ -487,7 +487,7 @@
 
 # Shared look for every report plot. ASCII-only text throughout so the PDF
 # device's default encoding can render it.
-.amr_theme <- function(base_size = 11, hbars = FALSE) {
+.getAMRTheme <- function(base_size = 11, hbars = FALSE) {
   ggplot2::theme_minimal(base_size = base_size) +
     ggplot2::theme(
       # horizontal bars carry value labels at the bar ends; gridlines would
@@ -508,13 +508,13 @@
 # Integer breaks spanning the observed years (at most ~15 labels). Computed from
 # the data rather than a break function, because ggplot hands those the
 # expanded axis range and would label years beyond the data.
-.yearBreaks <- function(years) {
+.getYearBreaks <- function(years) {
   all_years <- seq(min(years), max(years))
   all_years[seq(1, length(all_years), by = max(1, ceiling(length(all_years) / 15)))]
 }
 
 # Whole-number breaks for count axes (avoids ticks like 2.5 isolates).
-.countBreaks <- function(limits) {
+.getCountBreaks <- function(limits) {
   b <- pretty(limits)
   b[b == round(b)]
 }
@@ -554,11 +554,11 @@
     ggplot2::geom_col(position = ggplot2::position_fill(reverse = TRUE), width = 0.75) +
     ggplot2::geom_text(
       data = counts,
-      ggplot2::aes(x = 1, y = label, label = paste0("n=", .fmtInt(Total))),
+      ggplot2::aes(x = 1, y = label, label = paste0("n=", .formatInteger(Total))),
       inherit.aes = FALSE, hjust = -0.15, size = 3, colour = "#5a5a5a"
     ) +
     ggplot2::scale_x_continuous(
-      labels = .pctAxis, breaks = seq(0, 1, 0.25),
+      labels = .formatPercentAxis, breaks = seq(0, 1, 0.25),
       expand = ggplot2::expansion(mult = c(0, 0.12))
     ) +
     ggplot2::scale_fill_manual(values = PHENOTYPE_COLORS, name = NULL, drop = TRUE) +
@@ -566,7 +566,7 @@
       title = title, x = paste("Share of", unit), y = NULL,
       caption = if (nrow(counts) == top) paste("Top", top, "by number of", unit) else NULL
     ) +
-    .amr_theme(hbars = TRUE)
+    .getAMRTheme(hbars = TRUE)
 }
 
 # Antibiotic x collection year heatmap: colour = % resistant, label = n.
@@ -576,14 +576,14 @@
   if (dplyr::n_distinct(dated$genome.collection_year) < 2) {
     return(NULL)
   }
-  totals <- .phenotypeCounts(dated, drug_abbr)
+  totals <- .countPhenotypes(dated, drug_abbr)
   keep <- totals$drug_abbr[totals$Total >= .REPORT_MIN_N]
   if (length(keep) == 0) {
     keep <- utils::head(totals$drug_abbr[order(-totals$Total)], 12)
   }
   cells <- dated |>
     dplyr::filter(drug_abbr %in% keep) |>
-    .phenotypeCounts(drug_abbr, genome.collection_year)
+    .countPhenotypes(drug_abbr, genome.collection_year)
   drug_order <- totals |>
     dplyr::filter(drug_abbr %in% keep) |>
     dplyr::arrange(pct_resistant, Total)
@@ -602,13 +602,13 @@
       }
     } +
     ggplot2::scale_x_continuous(
-      breaks = .yearBreaks(cells$genome.collection_year),
+      breaks = .getYearBreaks(cells$genome.collection_year),
       expand = ggplot2::expansion(add = 0.5)
     ) +
     ggplot2::scale_fill_gradient2(
       low = PHENOTYPE_COLORS[["Susceptible"]], mid = "#f4f1ea",
       high = PHENOTYPE_COLORS[["Resistant"]], midpoint = 0.5, limits = c(0, 1),
-      labels = .pctAxis, name = "% resistant"
+      labels = .formatPercentAxis, name = "% resistant"
     ) +
     ggplot2::labs(
       title = "Resistance by antibiotic and collection year",
@@ -622,7 +622,7 @@
         }
       )
     ) +
-    .amr_theme() +
+    .getAMRTheme() +
     ggplot2::theme(
       panel.grid = ggplot2::element_blank(),
       legend.key.width = grid::unit(1.6, "cm")
@@ -652,22 +652,22 @@
     ggplot2::geom_col(width = 0.8) +
     ggplot2::geom_text(
       data = totals,
-      ggplot2::aes(genome.collection_year, total, label = .fmtInt(total)),
+      ggplot2::aes(genome.collection_year, total, label = .formatInteger(total)),
       inherit.aes = FALSE, vjust = -0.5, size = 3, colour = "#5a5a5a"
     ) +
-    ggplot2::scale_x_continuous(breaks = .yearBreaks(counts$genome.collection_year)) +
+    ggplot2::scale_x_continuous(breaks = .getYearBreaks(counts$genome.collection_year)) +
     ggplot2::scale_y_continuous(
-      labels = function(x) .fmtInt(x), expand = ggplot2::expansion(mult = c(0, 0.1))
+      labels = function(x) .formatInteger(x), expand = ggplot2::expansion(mult = c(0, 0.1))
     ) +
     ggplot2::scale_fill_manual(values = PHENOTYPE_COLORS, name = NULL, drop = TRUE) +
     ggplot2::labs(
       title = "Susceptibility results by collection year",
       x = "Collection year", y = "Results (genome x antibiotic)",
       caption = if (n_missing > 0) {
-        sprintf("%s result(s) without a collection year not shown.", .fmtInt(n_missing))
+        sprintf("%s result(s) without a collection year not shown.", .formatInteger(n_missing))
       }
     ) +
-    .amr_theme() +
+    .getAMRTheme() +
     ggplot2::theme(panel.grid.major.x = ggplot2::element_blank())
 }
 
@@ -702,21 +702,21 @@
   ggplot2::ggplot(counts, ggplot2::aes(n, key, fill = status)) +
     ggplot2::geom_col(width = 0.75) +
     ggplot2::geom_text(
-      data = totals, ggplot2::aes(total, key, label = .fmtInt(total)),
+      data = totals, ggplot2::aes(total, key, label = .formatInteger(total)),
       inherit.aes = FALSE, hjust = -0.2, size = 3, colour = "#5a5a5a"
     ) +
     ggplot2::scale_x_continuous(
-      breaks = .countBreaks, labels = function(x) .fmtInt(x),
+      breaks = .getCountBreaks, labels = function(x) .formatInteger(x),
       expand = ggplot2::expansion(mult = c(0, 0.1))
     ) +
     ggplot2::scale_fill_manual(values = fills, name = NULL, drop = TRUE) +
     ggplot2::labs(
       title = title, x = "Isolates", y = ylab,
       caption = if (n_missing > 0) {
-        sprintf("%s isolate(s) with no value recorded not shown.", .fmtInt(n_missing))
+        sprintf("%s isolate(s) with no value recorded not shown.", .formatInteger(n_missing))
       }
     ) +
-    .amr_theme(hbars = TRUE)
+    .getAMRTheme(hbars = TRUE)
 }
 
 # Country x collection year tiles showing how many isolates were sampled.
@@ -742,7 +742,7 @@
     ) +
     ggplot2::scale_colour_manual(values = c("TRUE" = "white", "FALSE" = "#2D2D2D")) +
     ggplot2::scale_x_continuous(
-      breaks = .yearBreaks(cells$year), expand = ggplot2::expansion(add = 0.5)
+      breaks = .getYearBreaks(cells$year), expand = ggplot2::expansion(add = 0.5)
     ) +
     ggplot2::scale_fill_gradient(
       low = "#e8eef4", high = META_COLORS[[1]], name = "Isolates"
@@ -752,12 +752,12 @@
       x = "Collection year", y = NULL,
       caption = "Isolates with both a country and a collection year."
     ) +
-    .amr_theme() +
+    .getAMRTheme() +
     ggplot2::theme(panel.grid = ggplot2::element_blank())
 }
 
 # Isolates by number of resistant drug classes; MDR (3+) highlighted.
-.plotMdr <- function(genomes) {
+.plotMDR <- function(genomes) {
   df <- genomes |>
     dplyr::filter(!is.na(n_classes))
   if (nrow(df) == 0) {
@@ -779,11 +779,11 @@
   ggplot2::ggplot(counts, ggplot2::aes(x, n, fill = group)) +
     ggplot2::geom_col(width = 0.8) +
     ggplot2::geom_text(
-      ggplot2::aes(label = ifelse(n > 0, .fmtInt(n), "")),
+      ggplot2::aes(label = ifelse(n > 0, .formatInteger(n), "")),
       vjust = -0.5, size = 3, colour = "#5a5a5a"
     ) +
     ggplot2::scale_y_continuous(
-      labels = function(x) .fmtInt(x), expand = ggplot2::expansion(mult = c(0, 0.1))
+      labels = function(x) .formatInteger(x), expand = ggplot2::expansion(mult = c(0, 0.1))
     ) +
     ggplot2::scale_fill_manual(
       values = c(
@@ -796,11 +796,11 @@
       title = "Multidrug resistance",
       subtitle = sprintf(
         "%s of %s isolates (%s) are resistant to 3 or more drug classes",
-        .fmtInt(n_mdr), .fmtInt(nrow(df)), .fmtPct(n_mdr / nrow(df))
+        .formatInteger(n_mdr), .formatInteger(nrow(df)), .formatPercent(n_mdr / nrow(df))
       ),
       x = "Number of resistant drug classes", y = "Isolates"
     ) +
-    .amr_theme() +
+    .getAMRTheme() +
     ggplot2::theme(panel.grid.major.x = ggplot2::element_blank())
 }
 
@@ -822,21 +822,21 @@
   ggplot2::ggplot(counts, ggplot2::aes(n, label)) +
     ggplot2::geom_col(fill = PHENOTYPE_COLORS[["Resistant"]], width = 0.75) +
     ggplot2::geom_text(
-      ggplot2::aes(label = .fmtInt(n)), hjust = -0.2, size = 3, colour = "#5a5a5a"
+      ggplot2::aes(label = .formatInteger(n)), hjust = -0.2, size = 3, colour = "#5a5a5a"
     ) +
     ggplot2::scale_x_continuous(
-      breaks = .countBreaks, labels = function(x) .fmtInt(x),
+      breaks = .getCountBreaks, labels = function(x) .formatInteger(x),
       expand = ggplot2::expansion(mult = c(0, 0.1))
     ) +
     ggplot2::labs(
       title = "Most common resistance profiles",
       subtitle = sprintf(
         "Top %d of %s distinct combinations of resistant drug classes",
-        nrow(counts), .fmtInt(dplyr::n_distinct(df$profile))
+        nrow(counts), .formatInteger(dplyr::n_distinct(df$profile))
       ),
       x = "Isolates", y = "Resistant classes (abbreviations on the last page)"
     ) +
-    .amr_theme(hbars = TRUE)
+    .getAMRTheme(hbars = TRUE)
 }
 
 # Paginated reference table(s) (landscape page, top-aligned).
@@ -873,7 +873,7 @@
 # is absent, e.g. no collection years.
 #
 # Expects the ORB `metadata` table to be the output of
-# `cleanMetaData()` step (or an export of the resulting `metadata` table), since
+# `cleanMetadata()` step (or an export of the resulting `metadata` table), since
 # `drug_abbr`, `drug_class`, and `num_resistant_classes` are only populated
 # after that step joins in the reference drug tables.
 #
@@ -891,14 +891,14 @@
 .generatePlots <- function(duckdb_path = NULL,
                            out_path = NULL
 ) {
-  resolved <- .readOrbMetadata(duckdb_path)
+  resolved <- .readORBMetadata(duckdb_path)
   to_orb <- is.null(out_path)
   if (to_orb) out_path <- resolved$out_path
 
   if (nrow(resolved$metadata) == 0) {
     stop("The input metadata table is empty. Please check your query or input data.")
   }
-  metadata <- .prepReportMetadata(resolved$metadata)
+  metadata <- .prepareReportMetadata(resolved$metadata)
   if (nrow(metadata) == 0) {
     stop("No susceptibility results with a resistance phenotype were found.")
   }
@@ -907,21 +907,21 @@
     dir.create(out_path, showWarnings = FALSE, recursive = TRUE)
   }
 
-  genomes <- .genomeLevelMetadata(metadata)
+  genomes <- .getGenomeLevelMetadata(metadata)
   subtitle <- sprintf(
     "%s | %s isolates, %s susceptibility results",
-    .speciesLabel(metadata), .fmtInt(nrow(genomes)), .fmtInt(nrow(metadata))
+    .getSpeciesLabel(metadata), .formatInteger(nrow(genomes)), .formatInteger(nrow(metadata))
   )
 
   has_class <- any(!is.na(metadata$drug_class))
   plots <- list(
     drug = .plotResistanceBars(
-      .phenotypeCounts(metadata, drug_abbr),
+      .countPhenotypes(metadata, drug_abbr),
       "drug_abbr", "Resistance by antibiotic", "results"
     ),
     class = if (has_class) {
       .plotResistanceBars(
-        .phenotypeCounts(.classCalls(metadata), drug_class),
+        .countPhenotypes(.summarizeClassCalls(metadata), drug_class),
         "drug_class", "Resistance by antibiotic class", "isolates"
       )
     },
@@ -932,7 +932,7 @@
     source = .plotIsolateBars(
       genomes, "source", "Isolates by isolation source", "Isolation source", top = 10L
     ),
-    mdr = .plotMdr(genomes),
+    mdr = .plotMDR(genomes),
     profiles = .plotProfiles(genomes)
   )
   plots <- plots[!vapply(plots, is.null, logical(1))]
@@ -1008,8 +1008,8 @@
 #' classes.
 #'
 #' The reports are a convenience, so a report that cannot be written is warned
-#' about instead of stopping the call (or a long [runDataProcessing()] run). The
-#' metadata must be the output of [cleanMetaData()], since `drug_abbr`,
+#' about instead of stopping the call (or a long [processGenomeFeatures()] run). The
+#' metadata must be the output of [cleanMetadata()], since `drug_abbr`,
 #' `drug_class` and `num_resistant_classes` are only filled in by that step.
 #'
 #' @param duckdb_path Character or NULL. Which ORB to report on. If NULL
@@ -1020,7 +1020,7 @@
 #' @param out_path Character or NULL. Directory the reports are written to.
 #'   Defaults to the ORB folder.
 #' @param status A function called with progress messages. Defaults to
-#'   [message()]; [runDataProcessing()] passes its own logger.
+#'   [message()]; [processGenomeFeatures()] passes its own logger.
 #'
 #' @return Invisibly returns the paths of the files actually written
 #'   (`character(0)` if none), so a caller can record just those and not a
@@ -1061,7 +1061,7 @@ writeMetadataReports <- function(duckdb_path = NULL,
 }
 
 # End-of-run notice pointing at the reports (NULL when none were written).
-.reportFilesMessage <- function(report_files) {
+.formatReportFilesMessage <- function(report_files) {
   if (!length(report_files)) {
     return(NULL)
   }

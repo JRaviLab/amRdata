@@ -21,7 +21,7 @@ path.}
 Defaults to the ORB folder.}
 
 \item{status}{A function called with progress messages. Defaults to
-\code{\link[=message]{message()}}; \code{\link[=runDataProcessing]{runDataProcessing()}} passes its own logger.}
+\code{\link[=message]{message()}}; \code{\link[=processGenomeFeatures]{processGenomeFeatures()}} passes its own logger.}
 }
 \value{
 Invisibly returns the paths of the files actually written
@@ -50,8 +50,8 @@ resistant). Multidrug resistant (MDR) means resistant to three or more drug
 classes.
 
 The reports are a convenience, so a report that cannot be written is warned
-about instead of stopping the call (or a long \code{\link[=runDataProcessing]{runDataProcessing()}} run). The
-metadata must be the output of \code{\link[=cleanMetaData]{cleanMetaData()}}, since \code{drug_abbr},
+about instead of stopping the call (or a long \code{\link[=processGenomeFeatures]{processGenomeFeatures()}} run). The
+metadata must be the output of \code{\link[=cleanMetadata]{cleanMetadata()}}, since \code{drug_abbr},
 \code{drug_class} and \code{num_resistant_classes} are only filled in by that step.
 }
 \examples{

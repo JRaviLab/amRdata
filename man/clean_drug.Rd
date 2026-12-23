@@ -5,7 +5,7 @@
 \alias{clean_drug}
 \title{Clean drug names}
 \format{
-A data frame
+A data frame with \code{original_drug} and \code{cleaned_drug}.
 }
 \source{
 Internal reference data

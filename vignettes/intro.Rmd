@@ -7,136 +7,247 @@ vignette: >
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r, include = FALSE}
-knitr::opts_chunk$set(
-  collapse = TRUE,
-  comment = "#>",
-  eval = FALSE
-)
-```
-
-```{r setup}
-library(amRdata)
-```
-
 ## Overview
 
-`amRdata` is part of a 3-package suite for predicting antimicrobial resistance (AMR) using machine learning models trained on bacterial genomic features.
+`amRdata` is part of the amR suite for studying antimicrobial resistance
+(AMR). This vignette demonstrates how to download and process genome
+files and isolate metadata, then explore the results with tables and plots.
 
-This vignette demonstrates how to download, process and visualize metadata and genomics data.
+We follow *Aliarcobacter butzleri* from a species name to a completed
+organized resource bundle (ORB) on disk. The bundle brings the metadata
+and feature tables together for downstream analysis in amRml and
+visual exploration in amRviz. Run the examples in order in an
+R project where you can write files. Retrieval needs internet access, and
+feature processing needs Docker, Apptainer, or Singularity. The examples
+are displayed without running during the vignette build.
 
-## Data Curation
+## Data curation
 
-For metadata curation with `amRdata`, use `retrieveMetadata()` to create a DuckDB containing metadata tables.
+### Check the available records
 
-```{r}
-# Download all AMR data for a species from BV-BRC
-retrieveMetadata(
-  user_bacs = "Shigella flexneri",
-  filter_type = "AMR",
-  base_dir = "../data/",
-  abx = "All",
-  overwrite = FALSE,
-  image = "danylmb/bvbrc:5.3",
-  verbose = FALSE
+```{r availability, eval=FALSE}
+library(amRdata)
+
+species <- "Aliarcobacter butzleri"
+checkDataAvailability(user_bacs = species)
+```
+
+The summary separates the number of available genomes from the number
+with antimicrobial resistance (AMR) data. The final set of isolates can
+be smaller because metadata quality and file availability also matter.
+This check summarizes the metadata without downloading the genome files.
+The 21-genome *A. butzleri* example is useful for learning the workflow.
+To shortlist a larger cohort for modeling, use the species counts in
+`vignette("BVBRC_stats", package = "amRdata")` and check your species
+with `checkDataAvailability()`.
+
+### Download genomes and prepare the working database
+
+```{r prepare, eval=FALSE}
+prepared <- prepareGenomes(user_bacs = species, method = "ftp")
+if (is.null(prepared)) {
+  stop("No working dataset was prepared. Check the preparation messages.")
+}
+prepared$duckdb_path
+prepared$table_name
+```
+
+`prepareGenomes()` combines metadata retrieval, genome downloads, and file
+indexing. You can also use `retrieveMetadata()` to create the metadata
+tables on their own, or `retrieveGenomes()` to download genome files and
+return the IDs with complete file sets.
+
+| Step | What to look for |
+| --- | --- |
+| Retrieve metadata | `genome_data` holds isolate metadata, `amr_phenotype` holds susceptibility results, and `metadata` brings them together. |
+| Download genome files | The `genomes/` directory holds nucleotide FASTA (`.fna`), protein FASTA (`.faa`), and annotation (`.gff`) files. |
+| Index the files | The working DuckDB contains a `files` table. The `work/` directory also contains the Panaroo input list (`<id>.txt`). |
+
+The `metadata_method` argument selects the metadata backend and defaults
+to the BV-BRC Data API. The `method` argument selects the file transfer
+backend. The default, `"ftp"`, uses explicit FTPS. The BV-BRC command-line
+interface is also available for either step. With the default project
+root, amRdata writes the dataset under `data/Aliarcobacter_butzleri/`.
+If you set `base_dir`, use the project root. amRdata adds the `data/`
+directory beneath it.
+
+`prepareGenomes()` returns its result invisibly. You can assign it to `prepared`
+so the next step can use the exact working database path.
+
+## Data processing
+
+### Create the ORB
+
+`processGenomeFeatures()` runs the pangenome, protein clustering, and
+annotation stages, then cleans the metadata and writes the completed bundle.
+
+```{r process, eval=FALSE}
+processGenomeFeatures(duckdb_path = prepared$duckdb_path)
+orb_dir <- file.path(dirname(dirname(prepared$duckdb_path)), "orb")
+list.files(orb_dir)
+```
+
+In an interactive R session, you can also run `processGenomeFeatures()`
+after `prepareGenomes(species)`. amRdata looks up the prepared dataset
+by its manifest in BiocFileCache. It uses a single match automatically
+and shows a menu when several datasets are available. Pass the working
+database path explicitly for batch jobs.
+
+The completed ORB is written to disk in `orb/`, alongside `work/`.
+You can leave the return value unassigned. If a script needs the exact
+paths to the database, log, or reports, capture the return value and
+use `parquet_duckdb_path`, `log_path`, or `report_files`.
+
+| Location | What it contains |
+| --- | --- |
+| `genomes/` | Downloaded genome files and, for FTPS transfers, `download.log` |
+| `work/` | Working DuckDB and Panaroo input list |
+| `orb/` | Processed Parquet tables, `<id>_parquet.duckdb` with views over those tables, the run manifest, the processing log, and any reports successfully written |
+| `exports/` | Optional table exports for use outside the bundle |
+
+Keep the entire `orb/` directory together when moving or sharing the
+results. The views depend on the Parquet files, and downstream tools use
+the manifest to find and validate the bundle.
+
+### What each stage produces
+
+| Function | Role and outputs |
+| --- | --- |
+| `extractPangenomeFeatures()` | Panaroo builds gene clusters and records their counts and pangenome graph structural variants. The working database stores those variants in `gene_struct` and the ORB exposes them as `struct`. |
+| `extractProteinFeatures()` | CD-HIT groups related proteins and records cluster counts, members, and representative sequences. The ORB stores the representative sequences in `protein_seqs.parquet`. |
+| `annotateProteins()` | HMMER matches proteins to reference profiles such as Pfam and COG. The resulting tables record profile annotations and counts. |
+| `cleanMetadata()` | Standardizes drug names, classes, and countries and groups collection years into time bins. |
+| `cleanGenomeData()` | Saves the processed tables as Parquet and creates DuckDB views over them. |
+| `buildDyadFeatureMap()` | Links gene clusters and protein clusters. The `dyad_type` field identifies paired and unpaired clusters. |
+
+The `threads` argument sets the shared CPU budget for the processing stages.
+To follow a run, read the processing log. To review the settings and status
+of each stage afterward, use the manifest. The ORB includes
+`selected_genomes.parquet` for the final analysis cohort and
+`genome_file_qc.parquet` for file-related exclusions.
+
+## Inspect the completed files
+
+Check that the database, metadata, and manifest are present before
+sharing the directory. The presence check below does not establish that
+the manifest marks the run ready or that all recorded files are intact.
+Use `amRml::readORB()` for that validation.
+
+```{r inspect, eval=FALSE}
+metadata_path <- file.path(orb_dir, "metadata.parquet")
+manifests <- list.files(orb_dir, pattern = "^manifest_.*[.]json$")
+stopifnot(
+  length(list.files(orb_dir, pattern = "_parquet[.]duckdb$")) == 1L,
+  file.exists(metadata_path),
+  length(manifests) > 0L
 )
+list.files(orb_dir, pattern = "^(amr_metadata_summary|amRdata_exploratory_plots)")
 ```
 
-This wrote tables 'amr_phenotype', 'genome_data', and 'metadata' to a DuckDB
+### Read a table
 
-For downloading genomes with paired AMR phenotype data, use `retrieveGenomes()`
+The ORB contains sparse count tables. Each stored row identifies an
+isolate and a feature with a nonzero count. For example, a gene cluster
+with two copies in one isolate contributes a count of two and is present
+in one isolate. Use the paired names table to look up the cluster labels.
 
-```{r }
-retrieveGenomes(
-  base_dir = "../data/",
-  user_bacs = "Shigella flexneri",
-  method = c("cli"),
-  image = "danylmb/bvbrc:5.3",
-  skip_existing = TRUE,
-  ftp_workers = 8L,
-  cli_fasta_workers = 4L,
-  cli_gff_workers = 4L,
-  chunk_size = 50L,
-  verbose = TRUE
+```{r parquet, eval=FALSE}
+gene_counts <- arrow::read_parquet(file.path(orb_dir, "gene_count.parquet"))
+gene_names <- arrow::read_parquet(file.path(orb_dir, "gene_names.parquet"))
+head(gene_counts)
+head(gene_names)
+```
+
+### Explore the metadata reports
+
+The Markdown summary counts unique isolates separately from individual
+antimicrobial susceptibility testing (AST) results. Three isolates tested
+against two antibiotics each contribute six results. Reports require
+susceptibility results with a recorded phenotype. The summary flags
+per-antibiotic and per-class percentages based on fewer than ten
+observations. The PDF shows metadata
+distributions by year, geography, and sample source, alongside summaries
+of the susceptibility results.
+
+To regenerate the Markdown summary and PDF plots for an existing ORB,
+pass its directory to `writeMetadataReports()`. The returned paths identify
+the reports successfully written by that call.
+
+```{r reports, eval=FALSE}
+reports <- writeMetadataReports(duckdb_path = orb_dir)
+basename(reports)
+```
+
+`writeMetadataReports()` also discovers registered completed ORBs when
+called without a path. It uses a single match directly or offers a choice
+in an interactive session when several are available.
+
+## Export tables
+
+Use `exportTables()` with the working database to inspect an intermediate
+table such as the file index. With `load_tables = TRUE` and
+`export_tables = FALSE`, the function returns the selected tables in
+`$data` and skips writing table and summary files.
+
+```{r working-tables, eval=FALSE}
+working <- exportTables(
+  duckdb_path = prepared$duckdb_path,
+  tables = "files",
+  load_tables = TRUE,
+  export_tables = FALSE
 )
+head(working$data$files)
 ```
 
-This returns character vector of genome IDs and wrote complete file sets on disk.
+Use `exportProcessedData()` for the completed bundle. This example exports
+the cleaned metadata and lists the files in the export directory.
 
-To write a .txt file listing downloaded genome filepaths (.fna, .faa, .gff)
-
-```{r }
-genomeList(
-  base_dir = "../data/",
-  user_bacs = "Shigella flexneri",
-  verbose = TRUE
+```{r export, eval=FALSE}
+exported <- exportProcessedData(
+  duckdb_path = orb_dir,
+  tables = "metadata",
+  export_formats = c("tsv", "parquet")
 )
+list.files(exported$output_path)
 ```
 
-#### A wrapper for downloading genomes and listing the paths
+Parquet preserves identifier types. When importing the TSV, read accession
+columns as character strings so trailing zeroes survive. By default,
+exports go into the dataset's `exports/` directory. The ORB remains in
+`orb/`, ready to share as a directory or open in amRml.
 
-Internally runs: 
-1. `retrieveGenomes()`\
-2. `genomeList()`
+## Continue with amRml and amRviz
 
-Allows users to input a species or taxon ID and automate all data downloading and curation steps.
+Use the completed `orb/` directory for downstream analysis. amRml
+uses the feature tables and susceptibility results for modeling. amRviz
+can display the ORB's metadata and show model results when an amRml
+run is available.
 
-```{r }
-prepareGenomes(
-  user_bacs = "Shigella flexneri",
-  base_dir = "../data/",
-  method = c("cli"),
-  overwrite = FALSE,
-  verbose = TRUE
-)
+### Open the bundle in amRml
+
+With amRml installed, `readORB()` validates the bundle against its manifest and describes the
+feature tables available for analysis.
+
+```{r amrml-handoff, eval=FALSE}
+orb <- amRml::readORB(path = orb_dir)
+orb$feature_tables
 ```
 
-## Data Processing
+To use the same bundle in the modeling workflow, pass `orb_dir` to
+`amRml::runModelingWorkflow()` as its `orb_dir` argument. In an interactive
+session, amRml can also discover usable ORBs from the manifests registered
+in BiocFileCache.
 
-#### A wrapper for creating pangenome, protein clusters and annotate domains
+### Explore the bundle in amRviz
 
-Internally runs: 
-1. `runPanaroo2Duckdb()` -\> run Panaroo (optional panaroo-merge) to generate pangenome and create genomes by genes table 
-2. `CDHIT2duckdb()` -\> run CDHIT to cluster proteins and create genomes by proteins table 
-3. `HMMER2duckdb()` -\> run HMMER (Pfam, COG, AMRFinder, DefenseFinder/CasFinder) on the protein clusters, apply the hit cutoffs, and create genomes by annotations tables 
-4. `cleanData()` -\> Clean metadata and export the feature tables to Parquet + Parquet-backed DuckDB
+With amRviz installed, pass the same directory as `results_root`. `launchAMRDashboard()`
+creates a Shiny app, which `shiny::runApp()` starts.
 
-```{r}
-runDataProcessing(
-  duckdb_path = "../data/Shigella_flexneri/Sfl.duckdb",
-  output_path = NULL,
-  # unified threads for all tools
-  threads = 16,
-  # Panaroo
-  panaroo_split_jobs = FALSE,
-  panaroo_core_threshold = 0.90,
-  panaroo_len_dif_percent = 0.95,
-  panaroo_cluster_threshold = 0.95,
-  panaroo_family_seq_identity = 0.5,
-  panaroo_refind_mode = "off",
-  # CD-HIT
-  cdhit_identity = 0.9,
-  cdhit_word_length = 5,
-  cdhit_memory = 0,
-  cdhit_extra_args = c("-g", "1"),
-  cdhit_output_prefix = "cdhit_out",
-  # InterPro
-  ipr_appl = c("Pfam"),
-  ipr_threads_unused = NULL,
-  ipr_version = "5.76-107.0",
-  ipr_dest_dir = "inst/extdata/interpro",
-  ipr_platform = "linux/amd64",
-  auto_prepare_data = TRUE,
-  verbose = TRUE
-)
+```{r amrviz-handoff, eval=FALSE}
+app <- amRviz::launchAMRDashboard(results_root = orb_dir)
+shiny::runApp(app)
 ```
 
-## Plots
-
-Simple stats and plots to explore metadata
-
-```{r }
-# Reads the cleaned metadata from the ORB(s) found via the dataset manifests;
-# pass `duckdb_path` (e.g. "data/Shigella_flexneri/orb") to pick one explicitly.
-writeMetadataReports()
-```
+amRviz can also discover completed ORBs through BiocFileCache when
+`auto_discover = TRUE`. If you copied the bundle to a new location, set
+`orb_dir` to that directory and use the explicit path as shown above.

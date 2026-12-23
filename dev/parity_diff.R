@@ -4,7 +4,7 @@
 suppressPackageStartupMessages(library(amRdata))
 
 species <- "Morganella morganii"
-ids <- amRdata:::.resolveGenomeIDsApi(
+ids <- amRdata:::.resolveGenomeIDsFromAPI(
   base_dir = tempfile(), user_bacs = species, overwrite = TRUE, verbose = FALSE
 )
 ids <- utils::head(ids, 30)

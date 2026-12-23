@@ -80,14 +80,14 @@ removeLocalDatabases <- function(databases = NULL,
   }
 
   # What's in the file cache already?
-  bfc <- .amr_bfc()
-  resources <- .amr_bfc_hmmer_resources()
-  hmmer_dir <- .defaultHmmerDbDir()
+  bfc <- .bfc()
+  resources <- .bfcHMMERResources()
+  hmmer_dir <- .getHMMERDBDir()
 
   for (db in databases) {
     # Chunky BV-BRC CLI metadata cache
     if (identical(db, "BV-BRC")) {
-      removed <- .amr_bfc_remove_bvbrc()
+      removed <- .bfcRemoveBVBRC()
 
       if (isTRUE(verbose)) {
         if (isTRUE(removed$registered)) {
@@ -101,7 +101,7 @@ removeLocalDatabases <- function(databases = NULL,
     }
 
     # HMMER database resources
-    prefix <- .amr_bfc_hmmer_rname(db)
+    prefix <- .bfcHMMERRname(db)
 
     hits <- resources[resources$rname == prefix |
                         startsWith(resources$rname, paste0(prefix, "_")), , drop = FALSE]
@@ -151,9 +151,7 @@ removeLocalDatabases <- function(databases = NULL,
 #'   Caveat: this search can take substantially longer (and in rare cases fail to
 #'   complete within hours) when a genome carries a cluster of CDS with internal
 #'   stop codons, which existing upstream genome-quality fields do not flag.
-#'   Default `"off"` for now, to avoid that runtime risk; plan to move this back to
-#'   `"default"` once a QC step upstream (e.g. in `.apply_metadata_qc()`) can screen
-#'   out affected genomes before they reach Panaroo.
+#'   The default is `"off"`.
 #' @param log_path Character or `NULL`. Optional path for Panaroo command output
 #'   logging.
 #'
@@ -161,21 +159,21 @@ removeLocalDatabases <- function(databases = NULL,
 #'
 #' @keywords internal
 #' @examples NULL
-.processPanaroo <- function(batch_input,
-                            output_path,
-                            mount_root,
-                            core_threshold,
-                            len_dif_percent,
-                            cluster_threshold,
-                            family_seq_identity,
-                            panaroo_threads_per_job,
-                            refind_mode = c("off", "default", "strict"),
-                            log_path = NULL,
-                            container_config = .createContainerConfig()) {
+.launchPanaroo <- function(batch_input,
+                           output_path,
+                           mount_root,
+                           core_threshold,
+                           len_dif_percent,
+                           cluster_threshold,
+                           family_seq_identity,
+                           panaroo_threads_per_job,
+                           refind_mode = c("off", "default", "strict"),
+                           log_path = NULL,
+                           container_config = .createContainerConfig()) {
   refind_mode <- match.arg(refind_mode)
   dir.create(output_path, recursive = TRUE, showWarnings = FALSE)
-  output_path <- .docker_path(output_path)
-  mount_root <- .docker_path(mount_root)
+  output_path <- .getDockerPath(output_path)
+  mount_root <- .getDockerPath(mount_root)
 
   mount_cont <- "/work"
 
@@ -184,7 +182,7 @@ removeLocalDatabases <- function(databases = NULL,
 
   batch_input_cont <- purrr::map_chr(unlist(batch_input), function(line) {
     parts <- strsplit(line, " +")[[1]]
-    parts_cont <- .to_container(parts, host_root = mount_root, container_root = mount_cont)
+    parts_cont <- .convert2ContainerPath(parts, host_root = mount_root, container_root = mount_cont)
     paste(parts_cont, collapse = " ")
   })
 
@@ -198,8 +196,8 @@ removeLocalDatabases <- function(databases = NULL,
   dir.create(output_dir_host, recursive = TRUE, showWarnings = FALSE)
 
   # Convert to container-visible paths
-  genome_filepath_cont <- .to_container(genome_filepath_host, host_root = mount_root, container_root = mount_cont)
-  output_dir_cont <- .to_container(output_dir_host, host_root = mount_root, container_root = mount_cont)
+  genome_filepath_cont <- .convert2ContainerPath(genome_filepath_host, host_root = mount_root, container_root = mount_cont)
+  output_dir_cont <- .convert2ContainerPath(output_dir_host, host_root = mount_root, container_root = mount_cont)
 
   # Run Panaroo in Docker
   cmd_args <- c(
@@ -237,7 +235,7 @@ status <- attr(
   "status"
 )
 
-.log_tool_output(
+.logTools(
   log_path,
   paste0(
     "Panaroo: ",
@@ -272,7 +270,7 @@ if (!is.null(status) && status != 0L) {
 #' Run Panaroo for Pangenome Analysis in Parallel Batches
 #'
 #' Executes Panaroo inside a Docker container on genome annotation
-#' files prepared by [genomeList()]. The function can optionally split input genomes
+#' files prepared by [.buildGenomeList()]. The function can optionally split input genomes
 #' into batches, runs Panaroo with strict cleaning and clustering options, and
 #' returns the results of each batch execution.
 #'
@@ -286,7 +284,7 @@ if (!is.null(status) && status != 0L) {
 #' @param split_jobs Logical. If TRUE, split into multiple smaller pangenome
 #'   generation jobs that can be merged by [.mergePanaroo()]. If FALSE, all isolates in one run.
 #' @param refind_mode Character. Panaroo's `--refind-mode` (`"off"`, `"default"`, or
-#'   `"strict"`). See [.processPanaroo()] for what refinding does and the runtime
+#'   `"strict"`). See [.launchPanaroo()] for what refinding does and the runtime
 #'   caveat behind the current default. Default `"off"`.
 #'
 #' @return A list of results for each Panaroo batch in its output directory.
@@ -297,27 +295,27 @@ if (!is.null(status) && status != 0L) {
 #' - Temporary genome file lists are created in `output_path`.
 #' - Output directories are named `panaroo_out_<timestamp>` under `output_path`.
 #'
-.runPanaroo <- function(duckdb_path,
-                        output_path = NULL,
-                        core_threshold = 0.90,
-                        len_dif_percent = 0.95,
-                        cluster_threshold = 0.95,
-                        family_seq_identity = 0.5,
-                        threads = 8,
-                        split_jobs = FALSE,
-                        refind_mode = c("off", "default", "strict"),
-                        strip_pseudogenes = FALSE,
-                        pseudogene_clean_dir = "gff_clean",
-                        write_pseudogene_audit = TRUE,
-                        verbose = TRUE,
-                        log_path = NULL,
-                        container_config = .createContainerConfig()) {
+.orchestratePanaroo <- function(duckdb_path,
+                                output_path = NULL,
+                                core_threshold = 0.90,
+                                len_dif_percent = 0.95,
+                                cluster_threshold = 0.95,
+                                family_seq_identity = 0.5,
+                                threads = 8,
+                                split_jobs = FALSE,
+                                refind_mode = c("off", "default", "strict"),
+                                strip_pseudogenes = FALSE,
+                                pseudogene_clean_dir = "gff_clean",
+                                write_pseudogene_audit = TRUE,
+                                verbose = TRUE,
+                                log_path = NULL,
+                                container_config = .createContainerConfig()) {
   container_config <- .prepareContainerImages(container_config, "staphb/panaroo:1.7.0")
 
   refind_mode <- match.arg(refind_mode)
-  threads <- .resolve_workers(requested = threads)
+  threads <- .resolveWorkers(requested = threads)
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
 
   if (is.null(output_path)) {
     output_path <- paths$panaroo
@@ -342,7 +340,7 @@ if (!is.null(status) && status != 0L) {
 
   # Cleaning pseudogene lines out of GFF files
   if (isTRUE(strip_pseudogenes)) {
-    cleaned <- .stripPseudogeneGFFs(
+    cleaned <- .stripPseudogeneGFF(
       panaroo_input_files = panaroo_input_files,
       output_path = output_path,
       clean_dir = pseudogene_clean_dir
@@ -356,7 +354,7 @@ if (!is.null(status) && status != 0L) {
 
     audit <- cleaned$audit
 
-    .log_or_message(
+    .logOrMessage(
       log_path,
       verbose,
       sprintf(
@@ -386,7 +384,7 @@ if (!is.null(status) && status != 0L) {
   readr::write_csv(
     cleaned$audit, file.path(output_path, "panaroo_invalid_cds_audit.csv")
   )
-  .log_or_message(
+  .logOrMessage(
     log_path, verbose,
     sprintf("CDS audit: %d genomes, %d removed all-X CDS.",
             length(filtered_panaroo_input), nrow(cleaned$audit))
@@ -403,7 +401,7 @@ if (!is.null(status) && status != 0L) {
   }
 
   # Never allow more simultaneous Panaroo jobs than total CPUs -- that's bad
-  n_parallel_jobs <- .resolve_workers(requested = min(n_jobs, threads),
+  n_parallel_jobs <- .resolveWorkers(requested = min(n_jobs, threads),
     n_tasks = n_jobs, warn = FALSE)
 
   # Divide the total CPU budget across simultaneous Panaroo jobs
@@ -412,11 +410,11 @@ if (!is.null(status) && status != 0L) {
   old_plan <- future::plan()
   on.exit(future::plan(old_plan), add = TRUE)
 
-  .amr_set_future_plan(n_parallel_jobs)
+  .setFuturePlan(n_parallel_jobs)
 
   batch_panaroo_run <- furrr::future_map(
     panaroo_batches,
-    ~ .processPanaroo(
+    ~ .launchPanaroo(
       batch_input             = .x,
       output_path             = output_path,
       mount_root              = paths$root,
@@ -459,9 +457,9 @@ if (!is.null(status) && status != 0L) {
                           threads = 8,
                           log_path = NULL,
                           container_config = .createContainerConfig(), batch_dirs = NULL) {
-  input_path <- .docker_path(input_path)
+  input_path <- .getDockerPath(input_path)
 
-  threads <- .resolve_workers(requested = threads)
+  threads <- .resolveWorkers(requested = threads)
   merge_dir <- file.path(input_path, "merge_output")
   dir.create(merge_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -483,7 +481,7 @@ if (!is.null(status) && status != 0L) {
     mount_cont <- "/work"
 
     # Provide each dir as a separate argv token after "-d"
-    dir_args <- as.vector(t(.to_container(valid_dirs, host_root = mount_host, container_root = mount_cont)))
+    dir_args <- as.vector(t(.convert2ContainerPath(valid_dirs, host_root = mount_host, container_root = mount_cont)))
 
     cmd_args <- c(
       "run",
@@ -505,7 +503,7 @@ if (!is.null(status) && status != 0L) {
 
     output <- .runContainerCommand(container_config, args = cmd_args, stdout = TRUE, stderr = TRUE)
 
-    .log_tool_output(log_path, "Panaroo merge", output)
+    .logTools(log_path, "Panaroo merge", output)
 
     status <- attr(output, "status")
 
@@ -582,8 +580,7 @@ if (!is.null(status) && status != 0L) {
     )
   )
 
-  # Creating a single temp scan of the CSV from which we can hoover up
-  # gene counts, names, and protein mappings efficiently
+  # Reuse a single CSV scan for counts, names, and protein mappings.
   gene_stage <- tempfile(
     pattern = "panaroo_gene_cells_",
     tmpdir = dirname(duckdb_path),
@@ -726,16 +723,16 @@ if (!is.null(status) && status != 0L) {
 #'
 #' @return Invisibly returns `TRUE`.
 #' @keywords internal
-.panaroo2duckdb <- function(panaroo_output_path, duckdb_path) {
+.writePanarooTables <- function(panaroo_output_path, duckdb_path) {
   .importPanarooTables(panaroo_output_path, duckdb_path)
   .importPanarooReference(panaroo_output_path, duckdb_path)
   invisible(TRUE)
 }
 
 
-#' Run CD-HIT inside Docker and assemble protein clusters
+#' Run CD-HIT in a container and assemble protein clusters
 #'
-#' Concatenates `.faa` files, executes CD-HIT in a Docker container,
+#' Concatenates `.faa` files, executes CD-HIT in a container,
 #' and returns paths to the cluster output files.
 #'
 #' @param duckdb_path Path to DuckDB containing the `files` table.
@@ -750,31 +747,31 @@ if (!is.null(status) && status != 0L) {
 #' @return A list containing paths to the concatenated FASTA and cluster FASTA.
 #'
 #' @keywords internal
-.runCDHIT <- function(duckdb_path,
-                      output_path = NULL,
-                      output_prefix = "cdhit_out",
-                      identity = 0.9,
-                      word_length = 5,
-                      threads = 0,
-                      memory = 0,
-                      extra_args = c("-g", "1"),
-                      verbose = TRUE,
-                      log_path = NULL,
-                      container_config = .createContainerConfig()) {
+.launchCDHIT <- function(duckdb_path,
+                         output_path = NULL,
+                         output_prefix = "cdhit_out",
+                         identity = 0.9,
+                         word_length = 5,
+                         threads = 0,
+                         memory = 0,
+                         extra_args = c("-g", "1"),
+                         verbose = TRUE,
+                         log_path = NULL,
+                         container_config = .createContainerConfig()) {
   # CD-HIT sets threads = 0 to mean all CPUs, we limit to CPUs available to this R session
   if (identical(threads, 0L) || identical(threads, 0)) {
-    threads <- .resolve_workers(requested = NULL)
+    threads <- .resolveWorkers(requested = NULL)
   } else {
-    threads <- .resolve_workers(requested = threads)
+    threads <- .resolveWorkers(requested = threads)
   }
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
   if (is.null(output_path)) {
     output_path <- paths$cdhit
   }
   dir.create(output_path, recursive = TRUE, showWarnings = FALSE)
-  duckdb_path <- .docker_path(duckdb_path)
-  output_path <- .docker_path(output_path)
+  duckdb_path <- .getDockerPath(duckdb_path)
+  output_path <- .getDockerPath(output_path)
 
   genome_query_output <- local({
     con <- DBI::dbConnect(duckdb::duckdb(),duckdb_path)
@@ -810,8 +807,8 @@ if (!is.null(status) && status != 0L) {
     "-w", mount_cont,
     "weizhongli1987/cdhit:4.8.1",
     "cd-hit",
-    "-i", .to_container(cdhit_input_faa, mount_host, mount_cont),
-    "-o", .to_container(clustered_faa, mount_host, mount_cont),
+    "-i", .convert2ContainerPath(cdhit_input_faa, mount_host, mount_cont),
+    "-o", .convert2ContainerPath(clustered_faa, mount_host, mount_cont),
     "-c", as.character(identity),
     "-n", as.character(word_length),
     "-T", as.character(threads),
@@ -820,7 +817,7 @@ if (!is.null(status) && status != 0L) {
     extra_args
   )
 
-  .log_or_message(log_path, verbose, "Running CD-HIT in a container...")
+  .logOrMessage(log_path, verbose, "Running CD-HIT in a container...")
   output <- tryCatch({
     .runContainerCommand(container_config,
             args = cmd_args,
@@ -829,7 +826,7 @@ if (!is.null(status) && status != 0L) {
   }, error = function(e) {
     stop("CD-HIT execution failed: ", e$message)
   })
-  .log_tool_output(log_path, "CD-HIT", output)
+  .logTools(log_path, "CD-HIT", output)
 
   status <- attr(output, "status")
   if (!is.null(status) && status != 0L) {
@@ -848,7 +845,7 @@ if (!is.null(status) && status != 0L) {
   }
 
   if (isTRUE(verbose)) {
-    .log_or_message(log_path, verbose, "CD-HIT completed successfully.")
+    .logOrMessage(log_path, verbose, "CD-HIT completed successfully.")
   }
   list(
     cdhit_input_faa = cdhit_input_faa,
@@ -859,15 +856,15 @@ if (!is.null(status) && status != 0L) {
 #' Run Panaroo and import pangenome outputs into DuckDB
 #'
 #' @description
-#' `runPanaroo2Duckdb()` executes Panaroo on the genomes registered in a
+#' `extractPangenomeFeatures()` executes Panaroo on the genomes registered in a
 #' per-selection DuckDB (created earlier by `prepareGenomes()`), optionally in
 #' multiple batches, and imports all resulting pangenome tables into the same
 #' DuckDB database.
 #'
 #' It acts as a high-level wrapper around:
-#' * **`.runPanaroo()`** — runs Panaroo (single or multi-batch)
+#' * **`.orchestratePanaroo()`** — runs Panaroo (single or multi-batch)
 #' * **`.mergePanaroo()`** — optionally merges batch outputs
-#' * **`.panaroo2duckdb()`** — loads Panaroo results (gene counts, struct variants,
+#' * **`.writePanarooTables()`** — loads Panaroo results (gene counts, struct variants,
 #'   gene names, reference sequences, long tables) into the DuckDB
 #'
 #' The function determines which Panaroo output directory to use (single-run or merged),
@@ -899,7 +896,7 @@ if (!is.null(status) && status != 0L) {
 #'   Default: `FALSE`.
 #'
 #' @param refind_mode Character. Panaroo's `--refind-mode` (`"off"`, `"default"`, or
-#'   `"strict"`). See [.processPanaroo()] for what refinding does and the runtime
+#'   `"strict"`). See [.launchPanaroo()] for what refinding does and the runtime
 #'   caveat behind the current default. Default `"off"`.
 #'
 #' @param strip_pseudogenes Logical. Whether to remove pseudogene features from
@@ -923,7 +920,7 @@ if (!is.null(status) && status != 0L) {
 #' output directory.
 #'
 #' ### Panaroo Output Discovery
-#' After running `.runPanaroo()`, the function scans `output_path` for directories
+#' After running `.orchestratePanaroo()`, the function scans `output_path` for directories
 #' matching `panaroo_out_*` and identifies those containing a `final_graph.gml` file —
 #' the minimum requirement for a valid Panaroo run.
 #'
@@ -932,7 +929,7 @@ if (!is.null(status) && status != 0L) {
 #' * If **`split_jobs = FALSE`**, the single valid output directory is used directly.
 #'
 #' ### DuckDB Integration
-#' `.panaroo2duckdb()` is then called to import:
+#' `.writePanarooTables()` is then called to import:
 #' * gene presence/absence counts (`gene_count`)
 #' * gene names (`gene_names`)
 #' * structural presence/absence (`gene_struct`)
@@ -943,24 +940,24 @@ if (!is.null(status) && status != 0L) {
 #' and modeling steps in `amRdata` and `amRml`.
 #'
 #' @seealso
-#' * `.runPanaroo()` — core Panaroo execution
+#' * `.orchestratePanaroo()` — core Panaroo execution
 #' * `.mergePanaroo()` — merge multiple Panaroo batches
-#' * `.panaroo2duckdb()` — import Panaroo results into DuckDB
-#' * [runDataProcessing()] — full pipeline including CD-HIT & HMMER
+#' * `.writePanarooTables()` — import Panaroo results into DuckDB
+#' * [processGenomeFeatures()] — full pipeline including CD-HIT & HMMER
 #'
 #' @examples
 #' \dontrun{
 #' # Basic usage:
-#' runPanaroo2Duckdb(
-#'   duckdb_path = "data/Shigella_flexneri/Sfl.duckdb",
+#' extractPangenomeFeatures(
+#'   duckdb_path = "data/Shigella_flexneri/work/Sfl.duckdb",
 #'   output_path = "data/Shigella_flexneri",
 #'   threads     = 8,
 #'   split_jobs  = FALSE
 #' )
 #'
 #' # Merging multi-batch pangenomes:
-#' runPanaroo2Duckdb(
-#'   duckdb_path = "data/Ecoli/Eco.duckdb",
+#' extractPangenomeFeatures(
+#'   duckdb_path = "data/Ecoli/work/Eco.duckdb",
 #'   output_path = "data/Ecoli",
 #'   split_jobs  = TRUE,
 #'   threads     = 24
@@ -969,30 +966,30 @@ if (!is.null(status) && status != 0L) {
 #'
 #' @inheritParams prepareGenomes
 #' @export
-runPanaroo2Duckdb <- function(duckdb_path,
-                              output_path = NULL,
-                              core_threshold = 0.90,
-                              len_dif_percent = 0.95,
-                              cluster_threshold = 0.95,
-                              family_seq_identity = 0.5,
-                              threads = 8,
-                              split_jobs = FALSE,
-                              refind_mode = c("off", "default", "strict"),
-                              strip_pseudogenes = FALSE,
-                              pseudogene_clean_dir = "gff_clean",
-                              write_pseudogene_audit = TRUE,
-                              verbose = TRUE,
-                              log_path = NULL,
-                              container_backend = "auto",
-                              container_images = NULL,
-                              container_cache = NULL) {
+extractPangenomeFeatures <- function(duckdb_path,
+                                     output_path = NULL,
+                                     core_threshold = 0.90,
+                                     len_dif_percent = 0.95,
+                                     cluster_threshold = 0.95,
+                                     family_seq_identity = 0.5,
+                                     threads = 8,
+                                     split_jobs = FALSE,
+                                     refind_mode = c("off", "default", "strict"),
+                                     strip_pseudogenes = FALSE,
+                                     pseudogene_clean_dir = "gff_clean",
+                                     write_pseudogene_audit = TRUE,
+                                     verbose = TRUE,
+                                     log_path = NULL,
+                                     container_backend = "auto",
+                                     container_images = NULL,
+                                     container_cache = NULL) {
   container_config <- .createContainerConfig(container_backend, container_images, container_cache)
 
   container_config <- .prepareContainerImages(container_config, "staphb/panaroo:1.7.0")
 
   refind_mode <- match.arg(refind_mode)
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
   out_dir <- if (is.null(output_path)) {
     paths$panaroo
   } else {
@@ -1001,9 +998,9 @@ runPanaroo2Duckdb <- function(duckdb_path,
 
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   out_dir <- normalizePath(out_dir, mustWork = TRUE)
-  .log_or_message(log_path, verbose, "Launching Panaroo.")
+  .logOrMessage(log_path, verbose, "Launching Panaroo.")
 
-  .runPanaroo(
+  .orchestratePanaroo(
     duckdb_path = duckdb_path,
     output_path = out_dir,
     core_threshold = core_threshold,
@@ -1033,7 +1030,7 @@ runPanaroo2Duckdb <- function(duckdb_path,
   # If split jobs produced 2+ valid outputs, merge them; else use the single output dir
   target_dir <- NULL
   if (isTRUE(split_jobs) && length(valid) >= 2L) {
-    .log_or_message(log_path, verbose, "Merging Panaroo batch outputs.")
+    .logOrMessage(log_path, verbose, "Merging Panaroo batch outputs.")
     .mergePanaroo(
       input_path          = out_dir,
       core_threshold      = core_threshold,
@@ -1052,8 +1049,8 @@ runPanaroo2Duckdb <- function(duckdb_path,
     target_dir <- valid[[1]]
   }
 
-  .log_or_message(log_path, verbose, "Writing Panaroo tables to DuckDB.")
-  .panaroo2duckdb(panaroo_output_path = target_dir, duckdb_path = duckdb_path)
+  .logOrMessage(log_path, verbose, "Writing Panaroo tables to DuckDB.")
+  .writePanarooTables(panaroo_output_path = target_dir, duckdb_path = duckdb_path)
 
   invisible(target_dir)
 }
@@ -1061,9 +1058,8 @@ runPanaroo2Duckdb <- function(duckdb_path,
 
 #' Stream CD-HIT `.clstr` output to staging file
 #'
-#' Reads CD-HIT cluster file in bounded chunks so Big Data (tm) never needs to be
-#' materialized as one R object. The staging file is consumed immediately by
-#' DuckDB and neatly deleted by [CDHIT2duckdb()].
+#' Reads the cluster file in chunks to limit memory use.
+#' [extractProteinFeatures()] deletes the staging file after import into DuckDB.
 #'
 #' @param clustered_faa Base path to CD-HIT output (without `.clstr`).
 #' @param stage_path Temporary TSV path.
@@ -1246,7 +1242,7 @@ runPanaroo2Duckdb <- function(duckdb_path,
 #' @return A tibble containing protein metadata.
 #'
 #' @keywords internal
-.clusterNames <- function(cluster_fasta) {
+.getClusterName <- function(cluster_fasta) {
   cdhit_output_faa <- Biostrings::readAAStringSet(cluster_fasta)
 
   names_faa <- names(cdhit_output_faa) |>
@@ -1262,26 +1258,29 @@ runPanaroo2Duckdb <- function(duckdb_path,
 }
 
 #' Cluster proteins with CD-HIT and write results to DuckDB
+#' @inheritParams .launchCDHIT
+#' @param log_path Optional path for log messages.
+#' @return Invisibly returns TRUE after writing the tables.
 #' @inheritParams prepareGenomes
 #' @export
-CDHIT2duckdb <- function(duckdb_path,
-                         output_path = NULL,
-                         output_prefix = "cdhit_out",
-                         identity = 0.9,
-                         word_length = 5,
-                         threads = 0,
-                         memory = 0,
-                         extra_args = c("-g", "1"),
-                         verbose = TRUE,
-                         log_path = NULL,
-                         container_backend = "auto",
-                         container_images = NULL,
-                         container_cache = NULL) {
+extractProteinFeatures <- function(duckdb_path,
+                                   output_path = NULL,
+                                   output_prefix = "cdhit_out",
+                                   identity = 0.9,
+                                   word_length = 5,
+                                   threads = 0,
+                                   memory = 0,
+                                   extra_args = c("-g", "1"),
+                                   verbose = TRUE,
+                                   log_path = NULL,
+                                   container_backend = "auto",
+                                   container_images = NULL,
+                                   container_cache = NULL) {
   container_config <- .createContainerConfig(container_backend, container_images, container_cache)
 
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
 
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
 
   if (is.null(output_path)) {
     output_path <- paths$cdhit
@@ -1291,7 +1290,7 @@ CDHIT2duckdb <- function(duckdb_path,
 
   output_path <- normalizePath(output_path, mustWork = TRUE)
 
-  cdhit_outputs <- .runCDHIT(
+  cdhit_outputs <- .launchCDHIT(
     duckdb_path,
     output_path,
     output_prefix = output_prefix,
@@ -1326,7 +1325,7 @@ CDHIT2duckdb <- function(duckdb_path,
   unlink(stage_path, force = TRUE)
 
   cluster_fasta <- cdhit_outputs$cdhit_input_faa
-  cluster_name <- .clusterNames(cluster_fasta)
+  cluster_name <- .getClusterName(cluster_fasta)
   DBI::dbWriteTable(con, "protein_names", cluster_name, overwrite = TRUE)
 
   clustered_faa <- Biostrings::readAAStringSet(cdhit_outputs$clustered_faa)
@@ -1354,8 +1353,7 @@ CDHIT2duckdb <- function(duckdb_path,
 #'   press the prepared databases. Default: `"staphb/hmmer:3.4"`.
 #' @param hmmer_db_url EXPERIMENTAL. Character or `NULL`. URL used to download
 #'   a custom HMMER database when `databases` contains a name outside the
-#'   built-in database definitions. Custom database support has NOT YET BEEN
-#'   VALIDATED and is not part of the current, supported workflow.
+#'   built-in database definitions. Custom databases are currently unsupported.
 #' @param verbose Logical. Print status messages while checking, downloading,
 #'   combining, and pressing databases. Default: `TRUE`.
 #' @param log_path Character or `NULL`. Optional path for database preparation
@@ -1378,7 +1376,7 @@ CDHIT2duckdb <- function(duckdb_path,
     reuse_registered = is.null(hmmer_db_dir),
     container_config = .createContainerConfig()) {
   reuse_registered <- isTRUE(reuse_registered)
-  if (is.null(hmmer_db_dir)) hmmer_db_dir <- .defaultHmmerDbDir()
+  if (is.null(hmmer_db_dir)) hmmer_db_dir <- .getHMMERDBDir()
   container_config <- .prepareContainerImages(container_config, docker_image)
 
 
@@ -1485,14 +1483,14 @@ CDHIT2duckdb <- function(duckdb_path,
       registered_hmm <- .findRegisteredHMMERDatabase(db_name)
       if (!is.null(registered_hmm)) {
         hmm_files <- registered_hmm
-        .amr_status("Reusing ", db_name, " HMM database from BiocFileCache: ",
+        .reportStatus("Reusing ", db_name, " HMM database from BiocFileCache: ",
                     registered_hmm, verbose = verbose, log_path = log_path)
       }
     }
 
     if (length(hmm_files) == 0) {
       tmp <- tempfile()
-      .amr_download_file(db$url, tmp, progress = progress,
+      .downloadFile(db$url, tmp, progress = progress,
         label = paste(db_name, "HMM database"), log_path = log_path, verbose = verbose)
 
       switch(
@@ -1570,7 +1568,7 @@ CDHIT2duckdb <- function(duckdb_path,
 
       valid_hmms <- purrr::map_lgl(
         source_hmms,
-        .isValidHmmFile
+        .isValidHMMFile
       )
 
       if (any(!valid_hmms)) {
@@ -1634,7 +1632,7 @@ CDHIT2duckdb <- function(duckdb_path,
         )
       }
 
-      output <- .amr_progress_step(
+      output <- .runProgressStep(
           paste0("Preparing ", db_name, " HMM database"),
           .runContainerCommand(container_config,
             args = c(
@@ -1654,7 +1652,7 @@ CDHIT2duckdb <- function(duckdb_path,
           log_path = log_path
         )
 
-      .log_tool_output(log_path, "HMMER", output)
+      .logTools(log_path, "HMMER", output)
 
       status <- attr(output, "status")
 
@@ -1669,12 +1667,12 @@ CDHIT2duckdb <- function(duckdb_path,
     }
 
     # Registering HMMER databases in BiocFileCache for later use
-    bfc_resource <- .amr_bfc_register_hmmer(
+    bfc_resource <- .bfcRegisterHMMER(
       database = db_name,
       hmm_path = hmm_file
     )
 
-    profile_resource <- .hmmer_profile_cache(
+    profile_resource <- .cacheHMMERProfiles(
       hmm_file = hmm_file,
       database = db_name,
       verbose = verbose
@@ -1713,7 +1711,7 @@ CDHIT2duckdb <- function(duckdb_path,
 #' Runs `hmmsearch` for one protein FASTA chunk against one prepared HMM
 #' database. The available CPU budget is divided across concurrently running
 #' HMMER workers. Raw HMMER output is parsed and written, unfiltered, to a
-#' Parquet file for later combination by [.runHMMER()].
+#' Parquet file for later combination by [.searchHMMERDBs()].
 #'
 #' @param JOB_NAME Character. Unique name for this HMMER job, used to name
 #'   intermediate and output files.
@@ -1734,11 +1732,11 @@ CDHIT2duckdb <- function(duckdb_path,
 #'
 #' @return Character path to the parsed Parquet output for this HMMER job.
 #' @keywords internal
-.runHmmerJob <- function(JOB_NAME, FASTA, DB, total_proteins,
-                         output_path = NULL, db_paths,
-                         docker_image = "staphb/hmmer:3.4", threads = 8L,
-                         n_workers = 8L,
-                         log_path = NULL
+.launchHMMERJob <- function(JOB_NAME, FASTA, DB, total_proteins,
+                            output_path = NULL, db_paths,
+                            docker_image = "staphb/hmmer:3.4", threads = 8L,
+                            n_workers = 8L,
+                            log_path = NULL
 ,
     container_config = .createContainerConfig()) {
   hmmer_input <- file.path(output_path, FASTA)
@@ -1767,13 +1765,13 @@ CDHIT2duckdb <- function(duckdb_path,
     docker_image,
     "hmmsearch",
     "--notextw",
-    .hmmerReportingArgs(),
+    .getHMMERReportingArgs(),
     "--cpu", as.character(threads_per_job),
     "-Z", total_proteins,
     "--domZ", total_proteins,
-    "--domtblout", .to_container(hmmer_output, mount_host, mount_cont),
+    "--domtblout", .convert2ContainerPath(hmmer_output, mount_host, mount_cont),
     db_cont_path,
-    .to_container(hmmer_input, mount_host, mount_cont)
+    .convert2ContainerPath(hmmer_input, mount_host, mount_cont)
   )
 
   stderr_file <- tempfile(pattern = paste0(JOB_NAME, "_"), fileext = ".stderr")
@@ -1800,7 +1798,7 @@ CDHIT2duckdb <- function(duckdb_path,
     }
 
     if (length(diagnostics)) {
-      .log_tool_output(log_path, paste0("HMMER failure: ", JOB_NAME), diagnostics)
+      .logTools(log_path, paste0("HMMER failure: ", JOB_NAME), diagnostics)
     }
 
     stop("hmmsearch failed for ",
@@ -1811,14 +1809,14 @@ CDHIT2duckdb <- function(duckdb_path,
 
   # Hits are written unfiltered; cutoffs are applied once per database after
   # the chunks are combined (see .filterHMMER())
-  hmmer_tbl <- .hmmerHits(.parseHMMEROutput(hmmer_output))
+  hmmer_tbl <- .getHMMERHits(.parseHMMEROutput(hmmer_output))
 
   hmmer_tbl_filename <- file.path(
     dirname(hmmer_output),
     paste0(tools::file_path_sans_ext(basename(hmmer_output)), ".parquet")
   )
 
-  .write_compressed_parquet(hmmer_tbl, hmmer_tbl_filename)
+  .writeCompressedParquet(hmmer_tbl, hmmer_tbl_filename)
 
   hmmer_tbl_filename
 }
@@ -1863,34 +1861,34 @@ CDHIT2duckdb <- function(duckdb_path,
 #'
 #' @inheritParams .prepareHmmerDatabases
 #' @keywords internal
-.runHMMER <- function(duckdb_path,
-                      output_path = NULL,
-                      threads = 8L,
-                      hmmer_db_dir = NULL,
-                      databases = c("Pfam", "COG", "AMRFinder"),
-                      docker_image = "staphb/hmmer:3.4",
-                      num_of_splits = 8L,
-                      n_workers = 8L,
-                      verbose = TRUE,
-                      log_path = NULL,
-                      progress = TRUE,
-                      container_config = .createContainerConfig(),
-                      reuse_registered = is.null(hmmer_db_dir))
+.searchHMMERDBs <- function(duckdb_path,
+                            output_path = NULL,
+                            threads = 8L,
+                            hmmer_db_dir = NULL,
+                            databases = c("Pfam", "COG", "AMRFinder"),
+                            docker_image = "staphb/hmmer:3.4",
+                            num_of_splits = 8L,
+                            n_workers = 8L,
+                            verbose = TRUE,
+                            log_path = NULL,
+                            progress = TRUE,
+                            container_config = .createContainerConfig(),
+                            reuse_registered = is.null(hmmer_db_dir))
   {
   reuse_registered <- isTRUE(reuse_registered)
   container_config <- .prepareContainerImages(container_config, docker_image)
 
-  threads <- .resolve_workers(requested = threads)
+  threads <- .resolveWorkers(requested = threads)
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
 
   if (is.null(output_path)) {
     output_path <- paths$hmmer
   }
 
   dir.create(output_path, recursive = TRUE, showWarnings = FALSE)
-  duckdb_path <- .docker_path(duckdb_path)
-  output_path <- .docker_path(output_path)
+  duckdb_path <- .getDockerPath(duckdb_path)
+  output_path <- .getDockerPath(output_path)
 
   prot_seqs <- local({
     con <- DBI::dbConnect(duckdb::duckdb(), duckdb_path)
@@ -1901,14 +1899,14 @@ CDHIT2duckdb <- function(duckdb_path,
 
   # Just in case CD-HIT failed to generate sequences somehow
   if (nrow(prot_seqs) == 0L) {
-    stop("No sequences found in 'protein_cluster_seq'. Please run CDHIT2duckdb() first.")
+    stop("No sequences found in 'protein_cluster_seq'. Please run extractProteinFeatures() first.")
   }
 
   # required to define the database size for hmmsearch --Z and --domZ parameters
   total_proteins <- nrow(prot_seqs)
 
   if (is.null(hmmer_db_dir)) {
-    hmmer_db_dir <- .defaultHmmerDbDir()
+    hmmer_db_dir <- .getHMMERDBDir()
   }
 
   dir.create(
@@ -1918,7 +1916,7 @@ CDHIT2duckdb <- function(duckdb_path,
   )
 
   # database paths
-  .log_or_message(log_path, verbose, "Preparing HMM databases")
+  .logOrMessage(log_path, verbose, "Preparing HMM databases")
   db_paths <- .prepareHmmerDatabases(
     hmmer_db_dir = hmmer_db_dir,
     reuse_registered = reuse_registered,
@@ -1968,13 +1966,13 @@ CDHIT2duckdb <- function(duckdb_path,
     ) |>
     dplyr::select(JOB_NAME, FASTA, DB, chunk)
 
-  n_workers <- .resolve_workers(requested = n_workers, n_tasks = min(actual_chunk_count, threads))
+  n_workers <- .resolveWorkers(requested = n_workers, n_tasks = min(actual_chunk_count, threads))
 
   parquet_files <- local({
     old_plan <- future::plan()
 
     on.exit(
-      .amr_progress_step(
+      .runProgressStep(
         "Closing HMMER workers",
         future::plan(old_plan),
         progress = progress,
@@ -1984,9 +1982,9 @@ CDHIT2duckdb <- function(duckdb_path,
       add = TRUE
     )
 
-    .amr_set_future_plan(n_workers)
+    .setFuturePlan(n_workers)
 
-  .log_or_message(log_path, verbose, "Running ", nrow(job_list), " HMMER jobs.")
+  .logOrMessage(log_path, verbose, "Running ", nrow(job_list), " HMMER jobs.")
 
   purrr::map(seq_along(databases), function(db_i) {
     db <- databases[[db_i]]
@@ -1994,8 +1992,8 @@ CDHIT2duckdb <- function(duckdb_path,
 
     progress_message <- sprintf("HMMER %d/%d: %s chunk", db_i, length(databases), db)
 
-    .amr_with_progress({
-      p <- .amr_progressor(
+    .evalWithProgress({
+      p <- .createProgressor(
         steps = length(db_rows),
         progress = progress,
         label = db,
@@ -2005,7 +2003,7 @@ CDHIT2duckdb <- function(duckdb_path,
       p(amount = 0, message = progress_message)
 
       furrr::future_map_chr(db_rows, function(i) {
-        result <- .runHmmerJob(
+        result <- .launchHMMERJob(
           JOB_NAME = job_list$JOB_NAME[[i]],
           FASTA = job_list$FASTA[[i]],
           DB = db,
@@ -2031,9 +2029,9 @@ CDHIT2duckdb <- function(duckdb_path,
 
   # One unfiltered hit file per database. Cutoffs are applied afterwards by
   # .filterHMMER(), and keeping this file lets them change without a new search
-  hits_parquets <- .amr_with_progress(
+  hits_parquets <- .evalWithProgress(
     {
-      p <- .amr_progressor(steps = length(databases),
+      p <- .createProgressor(steps = length(databases),
                            progress = progress,
                            message = "Combining HMMER hits")
 
@@ -2063,7 +2061,7 @@ CDHIT2duckdb <- function(duckdb_path,
           )
           unlink(db_files, force = TRUE)
 
-          .log_or_message(log_path, verbose, "Combined ", database_name, " hits")
+          .logOrMessage(log_path, verbose, "Combined ", database_name, " hits")
           p(message = paste0("Combined ", database_name))
 
           hits_parquet
@@ -2079,13 +2077,13 @@ CDHIT2duckdb <- function(duckdb_path,
 
 #' Map HMMER protein annotations to genome-level count matrix and load into DuckDB
 #'
-#' Reads a Parquet file of HMMER hits (produced by [.runHMMER()]), joins the
+#' Reads a Parquet file of HMMER hits (produced by [.searchHMMERDBs()]), joins the
 #' annotations to the protein-cluster count matrix already in DuckDB, aggregates
 #' counts per genome and annotation, and writes the result both as a Parquet file
 #' and as a new table in the DuckDB database.
 #'
 #' @param duckdb_path Character. Path to the per-selection DuckDB database
-#'   containing the `protein_count` table created by [CDHIT2duckdb()].
+#'   containing the `protein_count` table created by [extractProteinFeatures()].
 #' @param databases Character vector of HMMER database names to process.
 #'   Each database must correspond to a `protein_<database>` annotation table
 #'   already present in the DuckDB.
@@ -2096,17 +2094,17 @@ CDHIT2duckdb <- function(duckdb_path,
 #' @return Invisibly returns a named list of count-Parquet paths, indexed by
 #'   database.
 #'
-#' @seealso [CDHIT2duckdb()], [runDataProcessing()]
+#' @seealso [extractProteinFeatures()], [processGenomeFeatures()]
 #'
 #' @keywords internal
-.proteinAnnotations2Duckdb <- function(
+.writeProteinAnnotations <- function(
     duckdb_path,
     databases,
     output_path = NULL,
     verbose = TRUE
 ) {
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
 
   if (is.null(output_path)) {
     output_path <- paths$orb
@@ -2221,7 +2219,7 @@ CDHIT2duckdb <- function(duckdb_path,
 #'   hit Parquet files (`hits`).
 #' @inheritParams .prepareHmmerDatabases
 #' @keywords internal
-.defenseHMMER <- function(
+.searchDefenseCas <- function(
     defense_db_dir,
     docker_image = "staphb/hmmer:3.4",
     duckdb_path,
@@ -2235,9 +2233,9 @@ CDHIT2duckdb <- function(duckdb_path,
 
 
 
-  threads <- .resolve_workers(requested = threads)
+  threads <- .resolveWorkers(requested = threads)
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
   defense_db_dir <- normalizePath(defense_db_dir, mustWork = FALSE)
   if (is.null(output_path)) {
     output_path <- paths$hmmer
@@ -2263,7 +2261,7 @@ CDHIT2duckdb <- function(duckdb_path,
 
     tmp <- tempfile(fileext = ".zip")
 
-    .amr_download_file(
+    .downloadFile(
       url = "https://github.com/mdmparis/defense-finder-models/archive/refs/heads/master.zip",
       destfile = tmp,
       label = "DefenseFinder models", log_path = log_path, verbose = verbose,
@@ -2282,7 +2280,7 @@ CDHIT2duckdb <- function(duckdb_path,
 
     tmp <- tempfile(fileext = ".zip")
 
-    .amr_download_file(url = "https://github.com/macsy-models/CasFinder/archive/refs/heads/main.zip",
+    .downloadFile(url = "https://github.com/macsy-models/CasFinder/archive/refs/heads/main.zip",
       tmp,
       progress = progress, label = "CasFinder models", log_path = log_path, verbose = verbose)
 
@@ -2313,7 +2311,7 @@ CDHIT2duckdb <- function(duckdb_path,
 
     if (!is.null(registered_hmm)) {
       combined_hmm <- registered_hmm
-      .amr_status("Reusing ", db_name, " HMM database from BiocFileCache: ",
+      .reportStatus("Reusing ", db_name, " HMM database from BiocFileCache: ",
                   registered_hmm, verbose = verbose, log_path = log_path)
     }
 
@@ -2366,7 +2364,7 @@ CDHIT2duckdb <- function(duckdb_path,
 
       valid_hmms <- purrr::map_lgl(
         hmm_files,
-        .isValidHmmFile
+        .isValidHMMFile
       )
 
       if (any(!valid_hmms)) {
@@ -2410,7 +2408,7 @@ CDHIT2duckdb <- function(duckdb_path,
 
     }
 
-    .log_or_message(
+    .logOrMessage(
       log_path,
       verbose,
       "Running hmmpress for ",
@@ -2473,7 +2471,7 @@ CDHIT2duckdb <- function(duckdb_path,
         }
 
         if (length(diagnostics)) {
-          .log_tool_output(
+          .logTools(
             log_path,
             paste0(
               "HMMER failure: ",
@@ -2498,7 +2496,7 @@ CDHIT2duckdb <- function(duckdb_path,
   # build separate databases
   ####################################################################
 
-  defense_hmm <- .amr_progress_step(
+  defense_hmm <- .runProgressStep(
   "Preparing DefenseFinder HMM database",
   build_database(
     defense_dir,
@@ -2509,7 +2507,7 @@ CDHIT2duckdb <- function(duckdb_path,
   log_path = log_path
 )
 
-cas_hmm <- .amr_progress_step(
+cas_hmm <- .runProgressStep(
   "Preparing CasFinder HMM database",
   build_database(
     cas_dir,
@@ -2520,26 +2518,26 @@ cas_hmm <- .amr_progress_step(
   log_path = log_path
 )
 
-  defense_bfc <- .amr_bfc_register_hmmer(
+  defense_bfc <- .bfcRegisterHMMER(
     database = "DefenseCas",
     component = "DefenseFinder",
     hmm_path = defense_hmm
   )
 
-  cas_bfc <- .amr_bfc_register_hmmer(
+  cas_bfc <- .bfcRegisterHMMER(
     database = "DefenseCas",
     component = "CasFinder",
     hmm_path = cas_hmm
   )
 
-  defense_profiles <- .hmmer_profile_cache(
+  defense_profiles <- .cacheHMMERProfiles(
     hmm_file = defense_hmm,
     database = "DefenseCas",
     verbose = verbose,
     component = "DefenseFinder"
   )
 
-  cas_profiles <- .hmmer_profile_cache(
+  cas_profiles <- .cacheHMMERProfiles(
     hmm_file = cas_hmm,
     database = "DefenseCas",
     verbose = verbose,
@@ -2591,7 +2589,7 @@ cas_hmm <- .amr_progress_step(
 
   purrr::iwalk(
     databases, function(database, db_name) {
-    .log_or_message(log_path, verbose, "Running ", db_name)
+    .logOrMessage(log_path, verbose, "Running ", db_name)
 
     hmm_file <- database$hmm
 
@@ -2600,7 +2598,7 @@ cas_hmm <- .amr_progress_step(
     stderr_file <- tempfile(pattern = paste0("hmmer_", db_name, "_"),
                             fileext = ".stderr")
 
-      status <- .amr_progress_step(
+      status <- .runProgressStep(
                   paste0("Running ", db_name, " HMMER"),
                   tryCatch(
                     .runContainerCommand(container_config,
@@ -2614,7 +2612,7 @@ cas_hmm <- .amr_progress_step(
                         docker_image,
                         "hmmsearch",
                         "--notextw",
-                        .hmmerReportingArgs(),
+                        .getHMMERReportingArgs(),
                         "--cpu",
                         as.character(threads),
                         "-Z",
@@ -2657,7 +2655,7 @@ cas_hmm <- .amr_progress_step(
         }
 
         if (length(diagnostics)) {
-          .log_tool_output(
+          .logTools(
             log_path,
             paste0(
               "HMMER failure: ",
@@ -2686,8 +2684,8 @@ cas_hmm <- .amr_progress_step(
       )
 
       # Keep the unfiltered hits; cutoffs are applied by .filterHMMER()
-      .write_compressed_parquet(
-        .hmmerHits(.parseHMMEROutput(tbl_file)),
+      .writeCompressedParquet(
+        .getHMMERHits(.parseHMMEROutput(tbl_file)),
         file.path(output_path, paste0("protein_", db_name, "_hits.parquet"))
       )
     }
@@ -2723,9 +2721,9 @@ cas_hmm <- .amr_progress_step(
 
 # Retain candidates passing HMMER's acceleration filters, including scores whose
 # E-values exceed the default reporting limit
-.hmmerReportingArgs <- function() c("-T", "-1e6", "--domT", "-1e6")
+.getHMMERReportingArgs <- function() c("-T", "-1e6", "--domT", "-1e6")
 
-.checkHmmerFallback <- function(evalue, coverage) {
+.checkHMMERFallback <- function(evalue, coverage) {
   if (!is.numeric(evalue) || length(evalue) != 1L ||
       !is.finite(evalue) || evalue <= 0) {
     stop("`hmmer_fallback_evalue` must be a finite number greater than 0.", call. = FALSE)
@@ -2738,8 +2736,8 @@ cas_hmm <- .amr_progress_step(
 
 #' Filter HMMER hits and write the annotation tables
 #'
-#' Applies the hit cutoffs to the unfiltered hits saved by [.runHMMER()] and
-#' [.defenseHMMER()], then writes one annotation Parquet file and DuckDB table
+#' Applies the hit cutoffs to the unfiltered hits saved by [.searchHMMERDBs()] and
+#' [.searchDefenseCas()], then writes one annotation Parquet file and DuckDB table
 #' per database (`protein_<database>`). Because the unfiltered hits are kept,
 #' this can be run again with other cutoffs without re-running HMMER. Filtering
 #' runs in DuckDB, so the full hit table never has to fit in R memory.
@@ -2768,7 +2766,7 @@ cas_hmm <- .amr_progress_step(
 #' @param databases Character vector of HMMER database names. `DefenseCas` stands
 #'   for the DefenseFinder and CasFinder searches.
 #' @param profiles Named character vector of profile metadata Parquet files (from
-#'   [.hmmer_profile_cache()]), named by searched database: `Pfam`, `COG`,
+#'   [.cacheHMMERProfiles()]), named by searched database: `Pfam`, `COG`,
 #'   `AMRFinder`, `DefenseFinder`, `CasFinder`. They carry the `GA`/`TC` cutoffs
 #'   and the profile descriptions.
 #' @param cog_evalue Numeric. E-value for COG hits. Default: `1e-4`.
@@ -2798,7 +2796,7 @@ cas_hmm <- .amr_progress_step(
                          log_path = NULL,
                          fallback_evalue = 1e-3,
                          fallback_coverage = 0.5) {
-  .checkHmmerFallback(fallback_evalue, fallback_coverage)
+  .checkHMMERFallback(fallback_evalue, fallback_coverage)
   if (!is.numeric(cog_evalue) || length(cog_evalue) != 1L || is.na(cog_evalue) || cog_evalue <= 0) {
     stop("`cog_evalue` must be a single number greater than 0.", call. = FALSE)
   }
@@ -2877,7 +2875,7 @@ cas_hmm <- .amr_progress_step(
       paste0("SELECT count(*) AS n FROM read_parquet(", file_sql(hits), ")")
     )$n[[1L]]
 
-    .log_or_message(log_path, verbose, name, ": kept ", nrow(kept), " of ", n_hits, " hits")
+    .logOrMessage(log_path, verbose, name, ": kept ", nrow(kept), " of ", n_hits, " hits")
 
     tibble::as_tibble(kept)
   }
@@ -2933,7 +2931,7 @@ cas_hmm <- .amr_progress_step(
 
         if (identical(database, "COG")) {
           hits <- best_hit_per_region(hits)
-          .log_or_message(log_path, verbose, "COG: ", nrow(hits), " hits after keeping the best hit per region")
+          .logOrMessage(log_path, verbose, "COG: ", nrow(hits), " hits after keeping the best hit per region")
         }
 
         hits |>
@@ -2944,10 +2942,10 @@ cas_hmm <- .amr_progress_step(
 
       parquet <- file.path(output_path, paste0("protein_", database, ".parquet"))
 
-      .write_compressed_parquet(annotation, parquet)
+      .writeCompressedParquet(annotation, parquet)
       DBI::dbWriteTable(con, paste0("protein_", database), annotation, overwrite = TRUE)
 
-      .log_or_message(log_path, verbose, "Created ", basename(parquet))
+      .logOrMessage(log_path, verbose, "Created ", basename(parquet))
 
       parquet
     })
@@ -2959,7 +2957,7 @@ cas_hmm <- .amr_progress_step(
 #' Runs the HMMER searches for the requested databases on the representative
 #' protein sequences of a dataset, applies the hit cutoffs, and writes one
 #' annotation table per database. This is the HMMER step of
-#' [runDataProcessing()], available on its own.
+#' [processGenomeFeatures()], available on its own.
 #'
 #' Pfam, COG and AMRFinder are searched with the prepared reference databases;
 #' `DefenseCas` stands for the DefenseFinder and CasFinder model collections.
@@ -2968,8 +2966,8 @@ cas_hmm <- .amr_progress_step(
 #' need `cog_evalue` and keep the best hit per protein region. The unfiltered
 #' hits stay in `output_path`.
 #'
-#' Requires Docker. The `protein_cluster_seq` table must exist, so run
-#' [CDHIT2duckdb()] first.
+#' Requires a container runtime. The `protein_cluster_seq` table must exist, so run
+#' [extractProteinFeatures()] first.
 #'
 #' @param duckdb_path Character. Path to the per-bug DuckDB containing
 #'   `protein_cluster_seq`. The `protein_<database>` tables are written to it.
@@ -2998,43 +2996,43 @@ cas_hmm <- .amr_progress_step(
 #' @return Invisibly returns a list with `annotations` (the annotation Parquet
 #'   file of each database) and `databases` (the prepared databases and profile
 #'   metadata of the generic and `DefenseCas` searches, recorded in the run
-#'   manifest by [runDataProcessing()]).
+#'   manifest by [processGenomeFeatures()]).
 #'
-#' @seealso [CDHIT2duckdb()], [runDataProcessing()]
+#' @seealso [extractProteinFeatures()], [processGenomeFeatures()]
 #'
 #' @examples
 #' \dontrun{
-#' HMMER2duckdb("data/Shigella_flexneri/work/Sfl.duckdb")
+#' annotateProteins("data/Shigella_flexneri/work/Sfl.duckdb")
 #' }
 #'
 #' @export
-HMMER2duckdb <- function(duckdb_path,
-                         output_path = NULL,
-                         databases = c("Pfam", "COG", "AMRFinder", "DefenseCas"),
-                         hmmer_db_dir = NULL,
-                         docker_image = "staphb/hmmer",
-                         threads = 8L,
-                         num_of_splits = 8L,
-                         n_workers = 8L,
-                         cog_evalue = 1e-4,
-                         fallback_evalue = 1e-3,
-                         fallback_coverage = 0.5,
-                         verbose = TRUE,
-                         log_path = NULL,
-                         progress = TRUE) {
+annotateProteins <- function(duckdb_path,
+                             output_path = NULL,
+                             databases = c("Pfam", "COG", "AMRFinder", "DefenseCas"),
+                             hmmer_db_dir = NULL,
+                             docker_image = "staphb/hmmer",
+                             threads = 8L,
+                             num_of_splits = 8L,
+                             n_workers = 8L,
+                             cog_evalue = 1e-4,
+                             fallback_evalue = 1e-3,
+                             fallback_coverage = 0.5,
+                             verbose = TRUE,
+                             log_path = NULL,
+                             progress = TRUE) {
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
   if (is.null(output_path)) {
-    output_path <- .amr_paths_from_duckdb(duckdb_path)$hmmer
+    output_path <- .getDuckDBPaths(duckdb_path)$hmmer
   }
   if (is.null(hmmer_db_dir)) {
-    hmmer_db_dir <- .defaultHmmerDbDir()
+    hmmer_db_dir <- .getHMMERDBDir()
   }
 
   generic_databases <- intersect(databases, c("Pfam", "COG", "AMRFinder"))
 
   hmmer_result <- NULL
   if (length(generic_databases)) {
-    hmmer_result <- .runHMMER(
+    hmmer_result <- .searchHMMERDBs(
       duckdb_path = duckdb_path,
       output_path = output_path,
       threads = threads,
@@ -3051,7 +3049,7 @@ HMMER2duckdb <- function(duckdb_path,
 
   defense_result <- NULL
   if ("DefenseCas" %in% databases) {
-    defense_result <- .defenseHMMER(
+    defense_result <- .searchDefenseCas(
       defense_db_dir = file.path(hmmer_db_dir, "DefenseCas"),
       docker_image = docker_image,
       duckdb_path = duckdb_path,
@@ -3064,7 +3062,7 @@ HMMER2duckdb <- function(duckdb_path,
   }
 
   # Apply the hit cutoffs to the unfiltered hits and write the annotation tables
-  .amr_status("Filtering HMMER hits", verbose = verbose, log_path = log_path)
+  .reportStatus("Filtering HMMER hits", verbose = verbose, log_path = log_path)
 
   annotations <- .filterHMMER(
     duckdb_path = duckdb_path,
@@ -3094,8 +3092,8 @@ HMMER2duckdb <- function(duckdb_path,
 }
 
 
-# The complete-file index is established by genomeList(), before feature processing
-### Needed to establish that genome set downstream used includes only those that 
+# The complete-file index is established by .buildGenomeList(), before feature processing
+### Needed to establish that genome set downstream used includes only those that
 ### successfully produce full file sets!
 .readIndexedGenomeCohort <- function(con) {
   if (!DBI::dbExistsTable(con, "files") ||
@@ -3127,7 +3125,7 @@ HMMER2duckdb <- function(duckdb_path,
 #' Clean BV-BRC metadata, then save as Parquet files
 #'
 #' @param duckdb_path Path to the **per-selection DuckDB** produced by
-#'   [prepareGenomes()] (e.g., `"data/<Bug>/<Abbrev>.duckdb"`). This DB must
+#'   [prepareGenomes()] (e.g., `"data/<Bug>/work/<Abbrev>.duckdb"`). This DB must
 #'   already contain the tables written by [prepareGenomes()] and the upstream
 #'   genome-processing steps.
 #' @details
@@ -3142,10 +3140,10 @@ HMMER2duckdb <- function(duckdb_path,
 #'   disagrees with the manifest is an error.
 #'
 #' @export
-cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
+cleanMetadata <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  evidence_mode <- .amr_resolve_evidence_mode(duckdb_path, evidence_mode)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  evidence_mode <- .resolveEvidenceMode(duckdb_path, evidence_mode)
+  paths <- .getDuckDBPaths(duckdb_path)
   if (is.null(path)) {
     path <- paths$orb
   }
@@ -3168,7 +3166,7 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
     dplyr::rename("genome.genome_id" = "genome_id") |>
     dplyr::left_join(dplyr::tbl(con, "metadata") |>
       tibble::as_tibble(), by = dplyr::join_by("genome.genome_id" == "genome_drug.genome_id")) |>
-    .amr_filter_evidence(evidence_mode) |>
+    .filterEvidence(evidence_mode) |>
     dplyr::select(
       "genome.genome_id", "genome_drug.antibiotic",
       "genome_drug.genome_name", "genome_drug.evidence", "genome_drug.laboratory_typing_method",
@@ -3186,7 +3184,6 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
     DBI::dbWriteTable(conn = con, name = "filtered_metadata", overwrite = TRUE)
 
   # Exclude genome-drug pairs with conflicting resistance phenotypes
-  # We could save the phentoype conflicts out as a Parquet later if we want!
   filtered_metadata <- DBI::dbReadTable(con, "filtered_metadata")
   conflicts <- filtered_metadata |>
     dplyr::group_by(genome.genome_id, drug_abbr) |>
@@ -3258,12 +3255,12 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
 
   db_name <- file.path(path, paste0(tools::file_path_sans_ext(basename(duckdb_path)), "_parquet.duckdb"))
 
-  con_new <- .amr_connect_dataset_db(db_name)
+  con_new <- .connectDatasetDB(db_name)
   on.exit(try(DBI::dbDisconnect(con_new), silent = TRUE), add = TRUE)
 
   # Cleaned analysis metadata
   DBI::dbReadTable(con,"cleaned_metadata") |>
-    .write_compressed_parquet(metadata_parquet)
+    .writeCompressedParquet(metadata_parquet)
 
   DBI::dbExecute(con_new,sprintf(
       "CREATE OR REPLACE VIEW metadata AS SELECT * FROM read_parquet('%s')",
@@ -3273,11 +3270,11 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
 
   # Original metadata tables retained in the ORB
   DBI::dbReadTable(con, "amr_phenotype") |>
-    .write_compressed_parquet(amr_phenotype_parquet)
+    .writeCompressedParquet(amr_phenotype_parquet)
   DBI::dbReadTable(con, "genome_data") |>
-    .write_compressed_parquet(genome_data_parquet)
+    .writeCompressedParquet(genome_data_parquet)
   DBI::dbReadTable(con, "metadata") |>
-    .write_compressed_parquet(original_metadata_parquet)
+    .writeCompressedParquet(original_metadata_parquet)
   DBI::dbExecute(con_new, sprintf(
       "CREATE OR REPLACE VIEW amr_phenotype AS SELECT * FROM read_parquet('%s')",
       basename(amr_phenotype_parquet)
@@ -3297,9 +3294,9 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
 
   # Metadata QC audit
   DBI::dbReadTable(con, "metadata_qc") |>
-    .write_compressed_parquet(metadata_qc_parquet)
+    .writeCompressedParquet(metadata_qc_parquet)
   DBI::dbReadTable(con, "metadata_qc_rejections") |>
-    .write_compressed_parquet(metadata_qc_rejections_parquet)
+    .writeCompressedParquet(metadata_qc_rejections_parquet)
   DBI::dbExecute(con_new, sprintf(
       "CREATE OR REPLACE VIEW metadata_qc AS SELECT * FROM read_parquet('%s')",
       basename(metadata_qc_parquet)
@@ -3317,13 +3314,13 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
   # Snapshot the actual processing cohort, not the broader pre-download selection.
   selected_genomes <- cohort$genomes |>
     dplyr::arrange(genome_id)
-  .write_compressed_parquet(cohort$audit, genome_file_qc_parquet)
+  .writeCompressedParquet(cohort$audit, genome_file_qc_parquet)
   DBI::dbExecute(con_new, sprintf(
     "CREATE OR REPLACE VIEW genome_file_qc AS SELECT * FROM read_parquet('%s')",
     basename(genome_file_qc_parquet)
   ))
 
-  .write_compressed_parquet(selected_genomes, selected_genomes_parquet)
+  .writeCompressedParquet(selected_genomes, selected_genomes_parquet)
 
   DBI::dbExecute(con_new,sprintf(
       "CREATE OR REPLACE VIEW selected_genomes AS SELECT * FROM read_parquet('%s')",
@@ -3337,17 +3334,17 @@ cleanMetaData <- function(duckdb_path, path = NULL, evidence_mode = NULL) {
 #' Clean feature matrices, then save as Parquet files
 #'
 #' @param duckdb_path Path to the **per-selection DuckDB** produced by
-#'   [prepareGenomes()] (e.g., `"data/<Bug>/<Abbrev>.duckdb"`). This DB must
+#'   [prepareGenomes()] (e.g., `"data/<Bug>/work/<Abbrev>.duckdb"`). This DB must
 #'   already contain the tables written by [prepareGenomes()] and the upstream
 #'   genome-processing steps.
 #' @param path the path to working directory
 #' @param verbose Logical. Print status messages during feature export. Default 'TRUE'.
 #'
 #' @export
-cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
+cleanGenomeData <- function(duckdb_path, path = NULL, verbose = TRUE) {
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
 
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  paths <- .getDuckDBPaths(duckdb_path)
 
   if (is.null(path)) {
     path <- paths$orb
@@ -3357,8 +3354,8 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 
   path <- normalizePath(path, mustWork = TRUE)
 
-  # Fun new manifest action allows cleanData to find applicable database names
-  manifest_path <- .manifest_find_latest(duckdb_path)
+  # Read database names from the manifest.
+  manifest_path <- .manifestFindLatest(duckdb_path)
 
   if (is.null(manifest_path)) {
     stop(
@@ -3402,7 +3399,7 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
   }
 
 
-  .proteinAnnotations2Duckdb(
+  .writeProteinAnnotations(
     duckdb_path = duckdb_path,
     databases = hmmer_databases,
     output_path = path,
@@ -3451,12 +3448,10 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
     )
   )
 
-  con_new <- .amr_connect_dataset_db(db_name)
+  con_new <- .connectDatasetDB(db_name)
   on.exit(try(DBI::dbDisconnect(con_new), silent = TRUE), add = TRUE)
 
-  # Introducing the sparse ORB! Absence of a row means zero going forward.
-  # This previously happened in amRml for subset matrices, but we can do it early
-  # and save space, time, and compute.
+  # In sparse tables, an absent row represents a zero.
   writeDuckDBParquet(
     "SELECT CAST(genome_id AS VARCHAR) AS genome_id, CAST(gene AS VARCHAR) AS gene, CAST(value AS INTEGER) AS value FROM gene_count WHERE value <> 0",
     genes_parquet
@@ -3493,7 +3488,7 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
       dplyr::filter(!is.na(value) & value != "") |>
       dplyr::mutate(value = as.integer(value)) |>
       dplyr::filter(!is.na(value) & value != 0L) |>
-      .write_compressed_parquet(count_parquet)
+      .writeCompressedParquet(count_parquet)
 
     DBI::dbExecute(
       con_new,
@@ -3538,7 +3533,7 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
     )
 
     DBI::dbReadTable(con, annotation_table) |>
-      .write_compressed_parquet(annotation_parquet)
+      .writeCompressedParquet(annotation_parquet)
 
     DBI::dbExecute(
       con_new,
@@ -3581,7 +3576,7 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 #' Run the full amRdata processing pipeline (Panaroo -> CD-HIT -> HMMER -> Parquet)
 #'
 #' @description
-#' `runDataProcessing()` orchestrates the complete feature-extraction pipeline for a
+#' `processGenomeFeatures()` orchestrates the complete feature-extraction pipeline for a
 #' BV-BRC selection, starting from a **per-selection DuckDB** created by
 #' [prepareGenomes()] and populated by downstream genome processing steps. It:
 #' 1. Runs **Panaroo** to build the pangenome and writes gene/struct outputs into DuckDB.
@@ -3593,33 +3588,33 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 #'    a **Parquet-backed DuckDB** with read-only views for downstream ML.
 #'
 #' The function is a thin controller that delegates each stage to the corresponding
-#' internal helpers (Dockerized tools where applicable) and records processing
+#' internal helpers (containerized tools where applicable) and records processing
 #' parameters and provenance in the dataset manifest.
 #'
 #' @section Pipeline Steps:
 #' \enumerate{
-#'   \item **Panaroo** via [runPanaroo2Duckdb()] -> writes:
+#'   \item **Panaroo** via [extractPangenomeFeatures()] -> writes:
 #'     \itemize{
 #'       \item `gene_count` (sparse long genome-gene counts)\cr
 #'       \item `gene_names`\cr
 #'       \item `gene_struct` (sparse long struct variants)\cr
 #'       \item `gene_ref_seq`, `genome_gene_protein`
 #'     }
-#'   \item **CD-HIT** via [CDHIT2duckdb()] -> writes:
+#'   \item **CD-HIT** via [extractProteinFeatures()] -> writes:
 #'     \itemize{
 #'       \item `protein_count` (sparse long genome-protein-cluster counts)\cr
 #'       \item `protein_names`\cr
 #'       \item `protein_cluster_seq` (representative sequences)\cr
 #'       \item `protein_members`
 #'     }
-#'   \item **HMMER** via [HMMER2duckdb()] -> writes:
+#'   \item **HMMER** via [annotateProteins()] -> writes:
 #'     \itemize{
 #'       \item `protein_<database>` annotation tables\cr
 #'       \item `protein_<database>_count` genome-by-annotation count tables
 #'       \item The default databases are `Pfam`, `COG`, `AMRFinder`, and `DefenseCas`.
 #'     }
-#'   \item **Metadata cleaning + Parquet export** via [cleanData()] -> writes
-#'         Parquet files to `output_path`, and builds a **Parquet-backed DuckDB**
+#'   \item **Metadata cleaning + Parquet export** via [cleanGenomeData()] -> writes
+#'         Parquet files to `orb/`, and builds a **Parquet-backed DuckDB**
 #'         (`*_parquet.duckdb`) with views over those Parquets.
 #'
 #'   \item **Dyad feature mapping** via [buildDyadFeatureMap()] -> writes a compact
@@ -3627,17 +3622,14 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 #' }
 #'
 #' @param duckdb_path Character. Path to the **per-selection DuckDB** produced by
-#'   [prepareGenomes()] (e.g., `"data/<Bug>/<Abbrev>.duckdb"`). This DB must
+#'   [prepareGenomes()] (e.g., `"data/<Bug>/work/<Abbrev>.duckdb"`). This DB must
 #'   already contain the tables written by [prepareGenomes()] and the upstream
 #'   genome-processing steps.
-#' @param output_path Character or `NULL`. Base directory for writing Panaroo,
-#'   CD-HIT, HMMER, and final Parquet outputs. If `NULL`, defaults to
-#'   `dirname(duckdb_path)`.
 #'
 #' @param threads Integer. Shared concurrency budget used across Panaroo, CD-HIT,
 #'   and HMMER. Defaults to `8`.
 #' @param resume Logical. If `TRUE`, checks the dataset manifest for the most
-#'   recent prior `runDataProcessing()` attempt and skips Panaroo, CD-HIT,
+#'   recent prior `processGenomeFeatures()` attempt and skips Panaroo, CD-HIT,
 #'   and/or HMMER if they already completed successfully and their recorded
 #'   output files are still present on disk. Only a contiguous run of
 #'   successes from the start of the pipeline is honored (e.g. if CD-HIT
@@ -3665,7 +3657,7 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 #' @param panaroo_family_seq_identity Numeric. Panaroo `-f` gene family identity.
 #'   Default: `0.5`.
 #' @param panaroo_refind_mode Character. Panaroo's `--refind-mode` (`"off"`,
-#'   `"default"`, or `"strict"`). See [.processPanaroo()] for the runtime caveat
+#'   `"default"`, or `"strict"`). See [.launchPanaroo()] for the runtime caveat
 #'   behind refinding. Default: `"off"`.
 #' @param panaroo_strip_pseudogenes Logical. If `TRUE`, remove pseudogene feature
 #'   records from Panaroo input GFF files before running Panaroo. Default: `FALSE`.
@@ -3732,11 +3724,11 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 #' recorded in `panaroo_invalid_cds_audit.csv` in the Panaroo output directory.
 #' This check also runs when `panaroo_strip_pseudogenes = FALSE`.
 #'
-#' **Docker & Platform Notes**
+#' **Container backends**
 #' * Panaroo, CD-HIT, and HMMER use the selected container backend.
 #' * HMMER databases are stored separately from individual bug directories and
 #'   are reused across datasets unless a custom `hmmer_db_dir` is supplied.
-#' * Ensure Docker Desktop is running and has sufficient memory and CPU resources.
+#' * Docker Desktop must be running if selected as the backend.
 #'
 #' **Input Requirements**
 #' * `duckdb_path` must reference a per-selection DuckDB containing the genome
@@ -3744,8 +3736,8 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 #'   upstream curation workflow.
 #'
 #' **Outputs & Side Effects**
-#' * Writes tool-specific intermediate outputs under `output_path`.
-#' * Writes feature and metadata Parquet files under `output_path`.
+#' * Writes tool-specific intermediate outputs in the dataset directory.
+#' * Writes feature and metadata Parquet files under `orb/`.
 #' * Creates a new Parquet-backed DuckDB (`*_parquet.duckdb`) with read-only views
 #'   over the generated Parquet files.
 #' * Records processing parameters, software versions, database selections, and
@@ -3757,7 +3749,7 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 #' * Creates the protein-gene dyad feature map for downstream graph analysis.
 #' * If `export_tabular_data = TRUE`, exports features in human-readable CSVs.
 #'   Additional export options are available by calling `exportProcessedData()`
-#'   after `runDataProcessing()` completes.
+#'   after `processGenomeFeatures()` completes.
 #'
 #' **Threading**
 #' * `threads` provides the shared CPU budget for the major processing stages.
@@ -3769,30 +3761,29 @@ cleanData <- function(duckdb_path, path = NULL, verbose = TRUE) {
 #'   successfully in the most recent prior attempt (per the dataset manifest).
 #' * Reuse requires that parameters that would affect results match the prior run.
 #'   Changed or missing parameters will rerun that stage and downstream stages.
-#'   Adjusting thread and worker counts does not invalidate reuse. Resuming does 
-#'   not re-validate the contents of prior outputs, so don't rely on it if files 
-#'   may have been altered or deleted since the failed run.
+#'   Adjusting thread and worker counts does not invalidate reuse.
+#'   Resuming checks that output files exist but does not verify their contents.
+#'   Avoid reuse if the files may have changed.
 #'
 #' @seealso
-#' [prepareGenomes()], [runPanaroo2Duckdb()], [CDHIT2duckdb()], [cleanMetaData()],
-#' [cleanData()], [writeMetadataReports()]
+#' [prepareGenomes()], [extractPangenomeFeatures()], [extractProteinFeatures()], [cleanMetadata()],
+#' [cleanGenomeData()], [writeMetadataReports()]
 #'
 #' @examples
 #' \dontrun{
-#' runDataProcessing(
-#'   duckdb_path   = "data/Shigella_flexneri/Sfl.duckdb",
-#'   output_path   = "data/Shigella_flexneri",
+#' processGenomeFeatures(
+#'   duckdb_path   = "data/Shigella_flexneri/work/Sfl.duckdb",
 #'   threads       = 8
 #' )
 #'
 #' # After completion:
-#' # data/Shigella_flexneri/Sfl_parquet.duckdb
+#' # data/Shigella_flexneri/orb/Sfl_parquet.duckdb
 #' # will contain views over the Parquet files for downstream ML.
 #' }
 #'
 #' @inheritParams prepareGenomes
 #' @export
-runDataProcessing <- function(
+processGenomeFeatures <- function(
     duckdb_path = NULL,
     threads = 8,
     resume = FALSE,
@@ -3841,7 +3832,7 @@ runDataProcessing <- function(
     container_cache = NULL) {
   container_config <- .createContainerConfig(container_backend, container_images, container_cache)
 
-  .checkHmmerFallback(hmmer_fallback_evalue, hmmer_fallback_coverage)
+  .checkHMMERFallback(hmmer_fallback_evalue, hmmer_fallback_coverage)
   panaroo_refind_mode <- match.arg(panaroo_refind_mode)
   if (!is.numeric(cog_evalue) || length(cog_evalue) != 1L ||
       is.na(cog_evalue) || cog_evalue <= 0) {
@@ -3850,14 +3841,14 @@ runDataProcessing <- function(
 
   # User supplied nothing? Go fetch what's eligible to run
   if (is.null(duckdb_path)) {
-    duckdb_path <- .amr_select_processing_dataset()
+    duckdb_path <- .selectProcessingDataset()
   }
 
   requested_threads <- threads
-  threads <- .resolve_workers(requested = threads)
+  threads <- .resolveWorkers(requested = threads)
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
-  evidence_mode <- .amr_resolve_evidence_mode(duckdb_path, evidence_mode)
-  paths <- .amr_paths_from_duckdb(duckdb_path)
+  evidence_mode <- .resolveEvidenceMode(duckdb_path, evidence_mode)
+  paths <- .getDuckDBPaths(duckdb_path)
   container_config <- .prepareContainerImages(container_config, c("staphb/panaroo:1.7.0", "weizhongli1987/cdhit:4.8.1", hmmer_docker_image))
 
 
@@ -3881,7 +3872,7 @@ runDataProcessing <- function(
     unlink(log_path, force = TRUE)
   }
 
-  .log_write(log_path, "Started runDataProcessing().")
+  .writeLog(log_path, "Started processGenomeFeatures().")
 
   if (isTRUE(verbose)) {
     message(
@@ -3894,7 +3885,7 @@ runDataProcessing <- function(
 
 
   status <- function(...) {
-    .amr_status(
+    .reportStatus(
       ...,
       verbose = verbose,
       log_path = log_path
@@ -3904,7 +3895,7 @@ runDataProcessing <- function(
   status("Extracting features...")
 
   # Find the latest manifest
-  manifest_path <- .manifest_find_latest(duckdb_path)
+  manifest_path <- .manifestFindLatest(duckdb_path)
 
   if (is.null(manifest_path)) {
     stop(
@@ -3915,7 +3906,7 @@ runDataProcessing <- function(
   }
 
   # Append a new processing run to the existing manifest
-  manifest <- .manifest_resume(
+  manifest <- .manifestResume(
     manifest_path = manifest_path,
     base_dir = dirname(dirname(paths$root)),
     hash_files = FALSE
@@ -3929,7 +3920,7 @@ runDataProcessing <- function(
     NULL
   }
   reuse_registered_hmmer <- is.null(hmmer_db_dir)
-  if (is.null(hmmer_db_dir)) hmmer_db_dir <- .defaultHmmerDbDir()
+  if (is.null(hmmer_db_dir)) hmmer_db_dir <- .getHMMERDBDir()
   dir.create(hmmer_db_dir, recursive = TRUE, showWarnings = FALSE)
   hmmer_db_dir <- normalizePath(hmmer_db_dir, mustWork = TRUE)
 
@@ -3960,17 +3951,17 @@ runDataProcessing <- function(
         cog_evalue = cog_evalue,
         fallback_evalue = hmmer_fallback_evalue,
         fallback_coverage = hmmer_fallback_coverage,
-        reporting_args = .hmmerReportingArgs(),
+        reporting_args = .getHMMERReportingArgs(),
         bit_score_tolerance = formals(.filterHMMER)$tolerance,
         cog_overlap = formals(.filterHMMER)$cog_overlap
       )
     )
   )
-  resume_completed <- .resume_plan(prev_run, stage_order, stage_parameters, container_config = container_config)
+  resume_completed <- .resumePlan(prev_run, stage_order, stage_parameters, container_config = container_config)
 
   reuse_stage <- function(manifest, name) {
-    prior <- .manifest_prior_stage(prev_run, name)
-    .manifest_stage(
+    prior <- .manifestPriorStage(prev_run, name)
+    .manifestStage(
       manifest, name = name, status = "success",
       parameters = prior$parameters,
       inputs = duckdb_path,
@@ -3992,11 +3983,11 @@ runDataProcessing <- function(
 
   on.exit(
     if (run_failed) {
-      status("FAILED: runDataProcessing() exited before successful completion.")
-      .manifest_finish(
+      status("FAILED: processGenomeFeatures() exited before successful completion.")
+      .manifestFinish(
         manifest,
         status = "failed",
-        error = "runDataProcessing() exited before successful completion."
+        error = "processGenomeFeatures() exited before successful completion."
       )
     },
     add = TRUE
@@ -4006,7 +3997,7 @@ runDataProcessing <- function(
     manifest$manifest$runs[[manifest$run_index]]$run_id
   container_config$log_dir <- file.path(paths$orb, "container-logs", processing_run_id)
 
-  manifest <- .manifest_artifact(
+  manifest <- .manifestArtifact(
     manifest,
     name = "amRml_input",
     status = "building",
@@ -4017,7 +4008,7 @@ runDataProcessing <- function(
   )
 
   # Record the start of this processing run
-  manifest <- .manifest_event(
+  manifest <- .manifestEvent(
     manifest,
     message = "Started data-processing run.",
     details = list(
@@ -4033,12 +4024,12 @@ runDataProcessing <- function(
   if (resume_completed[["panaroo"]]) {
     status("Skipping Panaroo (resume): reusing output from the previous run.")
 
-    pan_dir <- .manifest_prior_stage(prev_run, "panaroo")$outputs[[1]]$path
+    pan_dir <- .manifestPriorStage(prev_run, "panaroo")$outputs[[1]]$path
 
     manifest <- reuse_stage(manifest, "panaroo")
   } else {
     # Log!
-    manifest <- .manifest_stage(
+    manifest <- .manifestStage(
       manifest,
       name = "panaroo",
       status = "running",
@@ -4052,9 +4043,9 @@ runDataProcessing <- function(
       container_config = container_config
     )
 
-    pan_dir <- .amr_progress_step(
+    pan_dir <- .runProgressStep(
       "Running Panaroo",
-      runPanaroo2Duckdb(
+      extractPangenomeFeatures(
         duckdb_path            = duckdb_path,
         output_path            = paths$panaroo,
         core_threshold         = panaroo_core_threshold,
@@ -4076,7 +4067,7 @@ runDataProcessing <- function(
       log_path = log_path
     )
 
-    manifest <- .manifest_stage(
+    manifest <- .manifestStage(
       manifest,
       name = "panaroo",
       status = "success",
@@ -4103,7 +4094,7 @@ runDataProcessing <- function(
     manifest <- reuse_stage(manifest, "cdhit")
   } else {
     # Log!
-    manifest <- .manifest_stage(
+    manifest <- .manifestStage(
       manifest,
       name = "cdhit",
       status = "running",
@@ -4117,9 +4108,9 @@ runDataProcessing <- function(
       container_config = container_config
     )
 
-    .amr_progress_step(
+    .runProgressStep(
       "Running CD-HIT",
-      CDHIT2duckdb(
+      extractProteinFeatures(
         duckdb_path   = duckdb_path,
         output_path   = paths$cdhit,
         output_prefix = cdhit_output_prefix,
@@ -4137,7 +4128,7 @@ runDataProcessing <- function(
       log_path = log_path
     )
 
-    manifest <- .manifest_stage(
+    manifest <- .manifestStage(
       manifest,
       name = "cdhit",
       status = "success",
@@ -4165,7 +4156,7 @@ runDataProcessing <- function(
   } else {
     status("Running HMMER with databases: ", paste(hmmer_databases, collapse = ", "))
 
-    manifest <- .manifest_stage(
+    manifest <- .manifestStage(
       manifest,
       name = "hmmer",
       status = "running",
@@ -4175,13 +4166,13 @@ runDataProcessing <- function(
       inputs = duckdb_path,
       tool = list(
         name = "HMMER",
-        version = .hmmer_version(hmmer_docker_image, container_config = container_config),
+        version = .getHMMERVersion(hmmer_docker_image, container_config = container_config),
         docker_image = hmmer_docker_image
       ),
       container_config = container_config
     )
 
-    hmmer_result <- HMMER2duckdb(
+    hmmer_result <- annotateProteins(
       duckdb_path = duckdb_path,
       output_path = paths$hmmer,
       databases = hmmer_databases,
@@ -4241,7 +4232,7 @@ runDataProcessing <- function(
   }
 
   if (!resume_completed[["hmmer"]]) {
-    manifest <- .manifest_stage(
+    manifest <- .manifestStage(
       manifest,
       name = "hmmer",
       status = "success",
@@ -4280,8 +4271,8 @@ runDataProcessing <- function(
   }
 
   # 4) Clean metadata and export Parquet + Parquet-backed DuckDB
-  .amr_progress_step("Building resource bundle", {
-      cleanMetaData(
+  .runProgressStep("Building resource bundle", {
+      cleanMetadata(
         duckdb_path = duckdb_path,
         path = paths$orb,
         evidence_mode = evidence_mode
@@ -4290,7 +4281,7 @@ runDataProcessing <- function(
       # Markdown summary + exploratory plot PDF of the cleaned metadata
       report_files <- writeMetadataReports(paths$orb, status = status)
 
-      cleanData(
+      cleanGenomeData(
         duckdb_path = duckdb_path,
         path = paths$orb,
         verbose = verbose
@@ -4303,7 +4294,7 @@ runDataProcessing <- function(
 
   parquet_duckdb_path <- paths$parquet_duckdb
 
-  dyads_parquet <- .amr_progress_step(
+  dyads_parquet <- .runProgressStep(
     "Building virtual protein-gene dyad map",
     buildDyadFeatureMap(
       duckdb_path = duckdb_path,
@@ -4321,7 +4312,7 @@ runDataProcessing <- function(
   )
 
   if (isTRUE(export_tabular_data)) {
-    .amr_progress_step(
+    .runProgressStep(
       "Exporting processed data",
       exportProcessedData(
         duckdb_path = paths$parquet_duckdb,
@@ -4371,14 +4362,14 @@ runDataProcessing <- function(
     "struct_gene",
     "dyad_struct",
       purrr::map_chr(
-        .dyadHmmerSpecs(hmmer_databases),
+        .getDyadHMMERSpecs(hmmer_databases),
         "dyad_view"
       ),
       "dyad_feature"
     )
 
   local({
-    con_orb <- .amr_connect_dataset_db(
+    con_orb <- .connectDatasetDB(
       parquet_duckdb_path,
       read_only = TRUE
     )
@@ -4485,7 +4476,7 @@ runDataProcessing <- function(
   parquet_duckdb_path <- normalizePath(parquet_duckdb_path, mustWork = TRUE)
 
   # Log!
-  manifest <- .manifest_stage(
+  manifest <- .manifestStage(
     manifest,
     name = "clean_metadata_and_export",
     status = "success",
@@ -4510,7 +4501,7 @@ runDataProcessing <- function(
   )
 
   # Labeling that this run is ready for amRml in the next package
-  manifest <- .manifest_artifact(
+  manifest <- .manifestArtifact(
     manifest,
     name = "amRml_input",
     status = "ready",
@@ -4536,13 +4527,13 @@ runDataProcessing <- function(
     )
   )
 
-  manifest <- .manifest_finish(manifest, status = "success")
+  manifest <- .manifestFinish(manifest, status = "success")
 
   status("Features ready.")
   message("Data processing complete.")
   # Shown unconditionally (not just when verbose) so users know the reports
   # exist; status() already prints it when verbose, so only add it otherwise.
-  report_msg <- .reportFilesMessage(report_files)
+  report_msg <- .formatReportFilesMessage(report_files)
   if (!is.null(report_msg)) {
     if (!isTRUE(verbose)) message(report_msg)
     status(report_msg)
@@ -4565,10 +4556,9 @@ runDataProcessing <- function(
 
 #' Export processed data from an amRdata ORB
 #'
-#' Exports processed relations from the resource bundle (ORB) produced by
-#' [runDataProcessing()] as CSV, TSV, Parquet, and/or XLSX. This is an optional
-#' step that allows users to take their processed data outside our amR workflow
-#' for use in their own custom analyses. This is not required to run `amRml`!
+#' Exports tables from the resource bundle (ORB) produced by
+#' [processGenomeFeatures()] in CSV, TSV, Parquet, or XLSX format.
+#' `amRml` can read the ORB directly.
 #'
 #' If `duckdb_path` is `NULL`, available ORBs are discovered automatically. A
 #' single ORB is selected automatically; when multiple ORBs are available in an
@@ -4609,11 +4599,11 @@ exportProcessedData <- function(duckdb_path = NULL,
 
   requested_duckdb_path <- duckdb_path
 
-  duckdb_path <- .amr_resolve_export_orb(
+  duckdb_path <- .resolveExportORB(
     duckdb_path
   )
 
-  paths <- .amr_paths_from_dataset_db(
+  paths <- .getDatasetDBPaths(
     duckdb_path
   )
 
@@ -4692,7 +4682,7 @@ exportProcessedData <- function(duckdb_path = NULL,
 
     message(
       "\nNote: CSV, TSV, and Excel exports are intended primarily for human readability.\n",
-      "However, BV-BRC genome accession are differentiated by trailing zero values.\n",
+      "However, BV-BRC genome accessions are differentiated by trailing zero values.\n",
       "Example: 1282.2280 is a different genome than 1282.228\n",
       "If reading these files into software like Excel, or even re-reading them into R,\n",
       "accession IDs can be read as 'numeric' and trailing zeroes dropped!\n",
@@ -4729,7 +4719,7 @@ exportProcessedData <- function(duckdb_path = NULL,
     mustWork = TRUE
   )
 
-  con <- .amr_connect_dataset_db(
+  con <- .connectDatasetDB(
     duckdb_path,
     read_only = TRUE
   )
@@ -4765,7 +4755,7 @@ exportProcessedData <- function(duckdb_path = NULL,
 
   write_one <- function(df, stem) {
 
-    df <- .preserve_export_id_text(
+    df <- .preserveExportIDText(
       df
     )
 
@@ -4987,7 +4977,7 @@ exportProcessedData <- function(duckdb_path = NULL,
   phenotype_wide <- build_amr_wide()
 
   if (!is.null(phenotype_wide)) {
-    phenotype_wide <- .preserve_export_id_text(
+    phenotype_wide <- .preserveExportIDText(
       phenotype_wide
     )
   }
@@ -5135,7 +5125,7 @@ exportProcessedData <- function(duckdb_path = NULL,
 
     } else {
 
-      df <- .preserve_export_id_text(
+      df <- .preserveExportIDText(
         read_tbl(
           table
         )
@@ -5170,7 +5160,7 @@ exportProcessedData <- function(duckdb_path = NULL,
         by = "genome_id"
       )
 
-      df <- .preserve_export_id_text(
+      df <- .preserveExportIDText(
         df
       )
 
@@ -5201,7 +5191,7 @@ exportProcessedData <- function(duckdb_path = NULL,
     }
   }
 
-  manifest_path <- .manifest_find_latest(
+  manifest_path <- .manifestFindLatest(
     duckdb_path
   )
 
@@ -5229,10 +5219,9 @@ exportProcessedData <- function(duckdb_path = NULL,
 #' available, an interactive menu is shown.
 #'
 #' With `complete_remove = TRUE`, the entire dataset directory is permanently
-#' removed after strict structural validation and interactive confirmation. If your
-#' directory structure does not conform to expectations, you will have to manually
-#' delete your data. This is a safety mechanism so you don't accidentally delete
-#' the photos of your children on your desktop.
+#' removed after structural validation and interactive confirmation.
+#' If the directory structure fails validation, the function stops without
+#' deleting the dataset.
 #'
 #' @param dataset_path Character scalar or `NULL`. Path to the amRdata dataset
 #'   directory, for example `"data/Shigella_flexneri"`. If `NULL`
@@ -5253,7 +5242,7 @@ removeLocalFiles <- function(
 ) {
 
   if (is.null(dataset_path)) {
-    candidates <- .amr_cleanup_datasets()
+    candidates <- .listCleanupDatasets()
 
     if (!nrow(candidates)) {
       stop(
@@ -5570,7 +5559,7 @@ removeLocalFiles <- function(
 
       valid_manifest <- tryCatch(
         {
-          .manifest_validate(
+          .manifestValidate(
             candidate
           )
 
@@ -5818,12 +5807,12 @@ removeLocalFiles <- function(
     stop(
       "Local build files cannot be removed yet.\n\n",
       "This dataset has been prepared with `prepareGenomes()`, but it has not ",
-      "yet completed `runDataProcessing()`. The final processed ORB ",
+      "yet completed `processGenomeFeatures()`. The final processed ORB ",
       "(`*_parquet.duckdb`) does not exist yet.\n\n",
       "The current genome and working files are still needed to complete data ",
       "processing, so `removeLocalFiles()` will not remove them.\n\n",
       "Next step:\n",
-      "  runDataProcessing(...)\n\n",
+      "  processGenomeFeatures(...)\n\n",
       "After data processing completes successfully, run:\n",
       "  removeLocalFiles()\n\n",
       "If you instead want to permanently discard this dataset, use:\n",
@@ -5850,11 +5839,11 @@ removeLocalFiles <- function(
     mustWork = TRUE
   )
 
-  paths <- .amr_paths_from_dataset_db(
+  paths <- .getDatasetDBPaths(
     parquet_duckdb
   )
 
-  manifest_path <- .manifest_find_latest(
+  manifest_path <- .manifestFindLatest(
     parquet_duckdb,
     require_success = TRUE
   )
@@ -5871,7 +5860,7 @@ removeLocalFiles <- function(
     simplifyVector = FALSE
   )
 
-  .manifest_validate(
+  .manifestValidate(
     manifest
   )
 

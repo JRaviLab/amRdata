@@ -5,7 +5,7 @@
 \alias{drug_abbr}
 \title{Drug abbreviations}
 \format{
-A data frame
+A data frame with \code{drug} and \code{drug_abbr}.
 }
 \source{
 Internal reference data

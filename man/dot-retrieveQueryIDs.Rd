@@ -11,6 +11,16 @@
   container_config = .createContainerConfig()
 )
 }
+\arguments{
+\item{base_dir}{Character. Project root directory. Default \code{"."}.}
+
+\item{user_bacs}{Character vector. Species and/or taxon IDs (e.g.
+\code{c("Shigella sonnei", "624")}).}
+
+\item{verbose}{Logical. Print persistent console status messages.}
+
+\item{container_config}{Resolved container settings.}
+}
 \value{
 A character vector of distinct \code{genome.genome_id}, or NULL if none found.
 }

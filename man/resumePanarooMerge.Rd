@@ -43,14 +43,14 @@ Invisibly, the normalized working DuckDB path.
 Appends a recovery run to the existing dataset manifest, merges explicitly
 selected completed batches, and imports the merged output into the working
 DuckDB. Other processing stages are not run. After success, call
-\code{\link[=runDataProcessing]{runDataProcessing()}} with \code{resume = TRUE} and the original scientific
+\code{\link[=processGenomeFeatures]{processGenomeFeatures()}} with \code{resume = TRUE} and the original scientific
 parameters to continue processing. Use the same container images for both.
 }
 \details{
 Existing \code{merge_output} is renamed and preserved before retrying. The original
 failed run remains unchanged. Batches must come from the same failed Panaroo
-attempt; this helper validates required files, but cannot reconstruct or prove
-batch provenance that older manifests did not record. On a different machine,
+attempt. File validation can verify batch provenance only when the manifest
+records it. On a different machine,
 copy the working DuckDB, manifest, and selected batch directories together,
 preserving the dataset's \verb{work/}, \verb{orb/}, and \verb{panaroo/} layout. Resuming later
 stages additionally requires the genome files and valid paths in the working

@@ -141,13 +141,20 @@ test_that("resolved configuration runs in a separate R worker without rediscover
   on.exit(unlink(script), add = TRUE)
   config <- .createContainerFixture()
   config$executable <- script
-  source_file <- normalizePath(testthat::test_path("..", "..", "R", "containers.R"))
+  # Source checkouts can differ from the installed package. R CMD check
+  # runs the tests against the installed namespace without individual R files.
+  source_file <- testthat::test_path("..", "..", "R", "containers.R")
+  source_file <- if (file.exists(source_file)) normalizePath(source_file) else NULL
   old <- future::plan()
   on.exit(future::plan(old), add = TRUE)
   future::plan(future::multisession, workers = 2L)
   result <- future::value(future::future({
-    env <- new.env(parent = baseenv())
-    sys.source(source_file, envir = env)
+    if (is.null(source_file)) {
+      env <- loadNamespace("amRdata")
+    } else {
+      env <- new.env(parent = baseenv())
+      sys.source(source_file, envir = env)
+    }
     env$.runContainer(config, "test/image:1", "worker-tool", "a b")
   }, globals = list(config = config, source_file = source_file)))
   expect_identical(tail(result, 2L), c("worker-tool", "a b"))

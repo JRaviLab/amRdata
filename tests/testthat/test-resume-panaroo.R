@@ -41,7 +41,7 @@ test_that("merge recovery selects exact batches and produces a reusable Panaroo 
       dir.create(file.path(input_path, "merge_output"))
       expect_identical(container_config$backend, "apptainer")
     },
-    .panaroo2duckdb = function(panaroo_output_path, duckdb_path) {
+    .writePanarooTables = function(panaroo_output_path, duckdb_path) {
       imported <<- TRUE
       expect_identical(duckdb_path, normalizePath(fixture$db))
     }
@@ -54,7 +54,7 @@ test_that("merge recovery selects exact batches and produces a reusable Panaroo 
   saved <- jsonlite::read_json(fixture$manifest)
   expect_identical(saved$runs[[1]], fixture$original$runs[[1]])
   expect_identical(saved$runs[[2]]$status, "success")
-  plan <- .resume_plan(saved$runs[[2]], c("panaroo", "cdhit", "hmmer"),
+  plan <- .resumePlan(saved$runs[[2]], c("panaroo", "cdhit", "hmmer"),
     list(panaroo = fixture$parameters), container_config = fixture$config)
   expect_identical(plan, c(panaroo = TRUE, cdhit = FALSE, hmmer = FALSE))
   expect_length(list.files(dirname(partial), pattern = "^merge_output_failed_"), 1L)
@@ -69,7 +69,7 @@ test_that("merge and import failures are recorded without altering original prov
         if (phase == "merge") stop("exit status 137")
         dir.create(file.path(input_path, "merge_output"))
       },
-      .panaroo2duckdb = function(...) stop("import failed")
+      .writePanarooTables = function(...) stop("import failed")
     )
     expect_error(resumePanarooMerge(fixture$db, fixture$batches[1:2],
       manifest_path = fixture$manifest, container_backend = fixture$config),

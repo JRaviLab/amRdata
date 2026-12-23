@@ -5,7 +5,7 @@
 #' @return A named list describing view names, feature prefixes, SQL transforms,
 #'   and export column names for each database.
 #' @keywords internal
-.dyadHmmerSpecs <- function(databases) {
+.getDyadHMMERSpecs <- function(databases) {
   databases <- unique(as.character(databases))
 
   purrr::set_names(databases) |>
@@ -81,7 +81,7 @@
 #'
 #' @return A SQL expression string.
 #' @keywords internal
-.dyadIdSql <- function(protein = "protein", gene = "gene") {
+.buildDyadIDSQL <- function(protein = "protein", gene = "gene") {
   paste0("COALESCE(", protein, ", 'orphan') || '|' || COALESCE(", gene, ", 'orphan')")
 }
 
@@ -142,9 +142,9 @@ buildDyadFeatureMap <- function(
 
   duckdb_path <- normalizePath(duckdb_path, mustWork = TRUE)
 
-  paths <- .amr_paths_from_dataset_db(duckdb_path)
+  paths <- .getDatasetDBPaths(duckdb_path)
 
-  manifest_path <- .manifest_find_latest(duckdb_path)
+  manifest_path <- .manifestFindLatest(duckdb_path)
 
   if (is.null(manifest_path)) {
     stop(
@@ -250,7 +250,7 @@ buildDyadFeatureMap <- function(
     stop(
       "Parquet-backed ORB DuckDB was not found: ",
       paths$parquet_duckdb,
-      ". Run cleanData() before buildDyadFeatureMap()."
+      ". Run cleanGenomeData() before buildDyadFeatureMap()."
     )
   }
 
@@ -264,7 +264,7 @@ buildDyadFeatureMap <- function(
     "dyad_feature.parquet"
   )
 
-  con <- .amr_connect_dataset_db(
+  con <- .connectDatasetDB(
     paths$parquet_duckdb
   )
 
@@ -364,7 +364,7 @@ buildDyadFeatureMap <- function(
     )
   }
 
-  specs <- .dyadHmmerSpecs(
+  specs <- .getDyadHMMERSpecs(
     hmmer_databases
   )
 
@@ -623,7 +623,7 @@ buildDyadFeatureMap <- function(
   )
 
   created_edge_views <- character()
-  dyad_id <- .dyadIdSql()
+  dyad_id <- .buildDyadIDSQL()
   compatibility_parts <- c(
     # Cluster-level self-edge; an orphan only has an edge for the side it has
     paste0("SELECT ", dyad_id, " AS dyad, 'protein_cluster:' || protein AS feature FROM dyads WHERE protein IS NOT NULL"),
@@ -631,7 +631,7 @@ buildDyadFeatureMap <- function(
     # Preserve protein member predictor key. JOIN to member_dyads (not just the
     # protein cluster) so that a member is linked only to genes actually observed.
     # Dyad ID is a pair of clusters & may have several protein member edges
-    paste0("SELECT ", .dyadIdSql("pc.cluster", "md.gene"), " AS dyad, 'protein:' || md.protein AS feature FROM member_dyads md JOIN dyad_protein_cluster pc ON md.protein = pc.protein")
+    paste0("SELECT ", .buildDyadIDSQL("pc.cluster", "md.gene"), " AS dyad, 'protein:' || md.protein AS feature FROM member_dyads md JOIN dyad_protein_cluster pc ON md.protein = pc.protein")
   )
 
   if (

@@ -20,14 +20,21 @@ exportTables(
 \item{duckdb_path}{Character. Path to the DuckDB file.}
 
 \item{output_dir}{Character or NULL. Directory for exports. Defaults to
-file.path(dirname(duckdb_path), "exports").}
+the dataset's \verb{exports/} directory, alongside \verb{work/}.}
 
 \item{tables}{Character vector or NULL. Tables to export. If NULL, exports
-all tables in the database.}
+the available subset of \code{bac_data}, \code{filtered}, \code{metadata}, \code{genome_data},
+\code{amr_phenotype}, \code{metadata_qc}, \code{metadata_qc_rejections} and \code{files}.}
 
 \item{skip_tables}{Character vector of table names to exclude.}
 
-\item{include_summary}{Logical. If TRUE, writes summary.csv and summary.txt.}
+\item{include_summary}{Write \code{summary.csv} and \code{summary.txt} when exporting.}
+
+\item{export_formats}{One or more of \code{csv}, \code{tsv}, \code{parquet}, or \code{xlsx}
+(requires writexl). The default is \code{csv}.}
+
+\item{export_tables}{Write table files. Set to FALSE with \code{load_tables = TRUE}
+to read tables without writing files.}
 
 \item{load_tables}{Logical. If TRUE, also return the exported tables as
 in-memory R data frames.}
@@ -39,6 +46,7 @@ Invisibly returns a list with exported file paths and, if requested,
 in-memory tables.
 }
 \description{
-Writes selected DuckDB tables to CSV files and optionally returns them as
-in-memory R data frames.
+Reads selected tables from a working database in the dataset's \verb{work/}
+directory. Each table is read into memory before export. Keep accession
+IDs as text when importing delimited files to preserve trailing zeroes.
 }

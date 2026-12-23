@@ -59,9 +59,9 @@ Applied to both FTP and CLI download branches. Default: 8.}
 paths, passed to \code{retrieveMetadata()} and \code{retrieveGenomes()}.
 Default \code{"danylmb/bvbrc:5.3"}.}
 
-\item{evidence_mode}{Character. Sets what types of AMR evidence is acceptable.
-Default \code{lab_only}. \code{any} will not require AMR data for downloads. This will
-return very large download lists for many species!}
+\item{evidence_mode}{Character. Accepted evidence types. The default is
+\code{lab_only}. With \code{any}, records without AMR data are eligible, which
+can substantially increase download size.}
 
 \item{max_checkm_contam}{Numeric scalar. Maximum allowed CheckM contamination (\%).}
 
@@ -81,7 +81,7 @@ return them in \code{data}. Default FALSE.}
 
 \item{debug}{Logical. If TRUE, keep QC columns in metadata tables.}
 
-\item{verbose}{Logical. Print persistent console status messages. Default FALSE.}
+\item{verbose}{Logical. Print persistent console status messages.}
 
 \item{progress}{Logical. If \code{TRUE}, show transient progress updates for
 long-running steps without permanently printing them to the console when
@@ -100,27 +100,14 @@ Apptainer/Singularity also accept local \code{.sif} paths.}
 \item{container_cache}{Directory for persistent, reusable SIF images.}
 }
 \value{
-A list (the output of \code{genomeList()}), containing:
+A list (the output of \code{.buildGenomeList()}), containing:
 \itemize{
 \item \code{duckdb_path}  Path to the per-bug DuckDB
 \item \code{table_name}        \code{"files"}
 }
 }
 \description{
-This wrapper takes \code{user_bacs} input (species names and/or taxon IDs),
-retrieves the corresponding filtered genome set from BV-BRC, downloads all
-required genome files (.fna, .PATRIC.faa, .PATRIC.gff), and produces the
-Panaroo input table via \code{genomeList()}. These outputs are used for the
-data_processing.R script next.
-}
-\details{
-Internally, this runs:
-\enumerate{
-\item \code{retrieveGenomes()}  – filters BV-BRC metadata, selects genomes, downloads files.
-\item \code{genomeList()}       – scans downloaded files and writes a "files" table
-in the per-selection DuckDB.
-}
-
-The per-selection DuckDB is located automatically under:
-<base_dir>/data/<bug_dir>/\if{html}{\out{<abbrev>}}.duckdb
+Downloads the selected genome files and records their paths in the
+\code{files} table of the working DuckDB database at
+\verb{<base_dir>/data/<dataset>/work/<abbrev>.duckdb}.
 }

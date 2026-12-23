@@ -2,6 +2,7 @@
 ^\.Rproj\.user$
 ^LICENSE\.md$
 ^README\.Rmd$
+^README\.html$
 ^cran-comments\.md$
 ^\.github$
 ^CODE_OF_CONDUCT\.md$
@@ -14,3 +15,4 @@
 ^data/.+/
 ^data/.*\.(pdf|md)$
 ^data/\.DS_Store$
+^tests/testthat/data/[^/]+/orb/manifest_run_.*[.]json$

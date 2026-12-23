@@ -1,6 +1,6 @@
 Package: amRdata
-Title: To download, process, and featurize AMR genome isolates and metadata | pkg 1 of 3-pkg amR suite
-Version: 0.0.0.9001
+Title: Download, process, and featurize AMR genome isolates and metadata
+Version: 0.99.0.0000
 Authors@R: c(
     person("Janani", "Ravi", , "janani.ravi@cuanschutz.edu", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0001-7443-925X")),
@@ -18,7 +18,7 @@ Description: amRdata starts with a user's species query and downloads all
       relevant BV-BRC genomic sequences and metadata. Pangenomes constructed with
       these genome isolates are then featurized into molecular scales, genes,
       proteins, protein domains, and structure (genomic neighbors). These data are
-      saved as processed data along with associated AMR phenotypes and isolate 
+      saved as processed data along with associated AMR phenotypes and isolate
       metadata for downstream ML modeling in package 2, amRml.
 Config/testthat/edition: 3
 License: BSD_3_clause + file LICENSE
@@ -51,7 +51,6 @@ Imports:
     progressr,
     purrr,
     readr,
-    reshape2,
     R.utils,
     stats,
     stringr,
@@ -67,8 +66,5 @@ Suggests:
     readxl,
     rmarkdown,
     writexl,
-    testthat (>= 3.0.0),
-    progressr,
-    progress,
-    cli
+    testthat (>= 3.0.0)
 Config/roxygen2/version: 8.1.1

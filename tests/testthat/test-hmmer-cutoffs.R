@@ -67,7 +67,7 @@ run_filter <- function(hits, profiles, databases = names(hits), ...) {
   lapply(parquets, arrow::read_parquet)
 }
 
-test_that(".parse_hmmer_profiles() reads GA, TC and NC cutoffs", {
+test_that(".parseHMMERProfiles() reads GA, TC and NC cutoffs", {
   hmm <- tempfile(fileext = ".hmm")
   writeLines(c(
     "HMMER3/f [3.1b2 | February 2015]",
@@ -87,7 +87,7 @@ test_that(".parse_hmmer_profiles() reads GA, TC and NC cutoffs", {
     "//"
   ), hmm)
 
-  profiles <- .parse_hmmer_profiles(hmm)
+  profiles <- .parseHMMERProfiles(hmm)
 
   expect_equal(profiles$profile_name, c("PF00001", "COG0001"))
   expect_equal(profiles$ga_seq, c(27, NA))
@@ -96,7 +96,7 @@ test_that(".parse_hmmer_profiles() reads GA, TC and NC cutoffs", {
   expect_equal(profiles$nc_dom, c(25.4, NA))
 })
 
-test_that(".hmmerHits() adds coverage and keeps the envelope columns", {
+test_that(".getHMMERHits() adds coverage and keeps the envelope columns", {
   hits <- tibble::tibble(
     protein = "p1", protein_accession = NA_character_, tlen = 400L,
     query_name = "PF1", query_accession = NA_character_, qlen = 200L,
@@ -107,7 +107,7 @@ test_that(".hmmerHits() adds coverage and keeps the envelope columns", {
     acc = 0.9, target_description = NA_character_
   )
 
-  result <- .hmmerHits(hits)
+  result <- .getHMMERHits(hits)
 
   expect_true(all(c("env_from", "env_to", "tlen", "qlen") %in% names(result)))
   expect_equal(result$profile_coverage, 100 / 200)
@@ -284,11 +284,11 @@ test_that("curated cutoffs are not subjected to fallback coverage or E-values", 
 
 test_that("fallback settings are validated before workflow side effects", {
   for (value in list(NA_real_, Inf, 0, -1, c(1, 2))) {
-    expect_error(runDataProcessing(hmmer_fallback_evalue = value),
+    expect_error(processGenomeFeatures(hmmer_fallback_evalue = value),
                  "hmmer_fallback_evalue")
   }
   for (value in list(NA_real_, Inf, 0, -1, 1.01, c(0.5, 0.6))) {
-    expect_error(runDataProcessing(hmmer_fallback_coverage = value),
+    expect_error(processGenomeFeatures(hmmer_fallback_coverage = value),
                  "hmmer_fallback_coverage")
   }
 })
@@ -299,7 +299,7 @@ test_that("HMMER job requests score-based reporting and saves high-E-value candi
   dir.create(out)
   on.exit(unlink(out, recursive = TRUE), add = TRUE)
   captured <- NULL
-  run <- .runHmmerJob
+  run <- .launchHMMERJob
   boundary <- new.env(parent = environment(run))
   boundary$.runContainerCommand <- function(config, args, ...) {
     captured <<- args
@@ -322,7 +322,7 @@ test_that("HMMER job requests score-based reporting and saves high-E-value candi
   expect_equal(run_filter(list(Pfam = list(hits)), profiles)$Pfam$protein, "p1")
 })
 
-test_that("HMMER2duckdb() searches, then filters with the collected profiles", {
+test_that("annotateProteins() searches, then filters with the collected profiles", {
   db <- tempfile(fileext = ".duckdb")
   file.create(db)
   out <- tempfile("hmmer-")
@@ -330,11 +330,11 @@ test_that("HMMER2duckdb() searches, then filters with the collected profiles", {
   calls <- character()
   filter_args <- NULL
   testthat::local_mocked_bindings(
-    .runHMMER = function(..., databases) {
+    .searchHMMERDBs = function(..., databases) {
       calls <<- c(calls, paste("search:", paste(databases, collapse = ",")))
       list(databases = list(Pfam = list(profiles = "pfam.parquet")))
     },
-    .defenseHMMER = function(...) {
+    .searchDefenseCas = function(...) {
       calls <<- c(calls, "defense")
       list(databases = list(DefenseFinder = list(profiles = "df.parquet")))
     },
@@ -345,7 +345,7 @@ test_that("HMMER2duckdb() searches, then filters with the collected profiles", {
     }
   )
 
-  res <- HMMER2duckdb(
+  res <- annotateProteins(
     db, output_path = out, databases = c("Pfam", "DefenseCas"),
     hmmer_db_dir = tempdir(), verbose = FALSE
   )

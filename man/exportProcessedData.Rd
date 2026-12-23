@@ -50,10 +50,9 @@ Invisibly returns a list containing the ORB path, export path,
 exported table names, and export settings.
 }
 \description{
-Exports processed relations from the resource bundle (ORB) produced by
-\code{\link[=runDataProcessing]{runDataProcessing()}} as CSV, TSV, Parquet, and/or XLSX. This is an optional
-step that allows users to take their processed data outside our amR workflow
-for use in their own custom analyses. This is not required to run \code{amRml}!
+Exports tables from the resource bundle (ORB) produced by
+\code{\link[=processGenomeFeatures]{processGenomeFeatures()}} in CSV, TSV, Parquet, or XLSX format.
+\code{amRml} can read the ORB directly.
 }
 \details{
 If \code{duckdb_path} is \code{NULL}, available ORBs are discovered automatically. A

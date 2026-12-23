@@ -134,34 +134,34 @@ test_that(".generatePlots writes a multi-page PDF", {
 })
 
 test_that("isolate-level plots count genomes, not genome x drug rows", {
-  md <- .prepReportMetadata(make_report_metadata(n_genomes = 20))
-  genomes <- .genomeLevelMetadata(md)
+  md <- .prepareReportMetadata(make_report_metadata(n_genomes = 20))
+  genomes <- .getGenomeLevelMetadata(md)
   expect_equal(nrow(genomes), 20)
 
-  mdr <- .plotMdr(genomes)
+  mdr <- .plotMDR(genomes)
   # every one of the 20 isolates is counted once (not 20 isolates x 4 drugs)
   expect_equal(sum(mdr$data$n), 20)
 })
 
 test_that("plots needing absent data return NULL instead of failing", {
-  md <- .prepReportMetadata(tibble::tibble(
+  md <- .prepareReportMetadata(tibble::tibble(
     genome.genome_id = c("1.1", "1.2"),
     genome_drug.antibiotic = c("ampicillin", "ampicillin"),
     genome_drug.resistant_phenotype = c("Resistant", "Susceptible")
   ))
-  genomes <- .genomeLevelMetadata(md)
+  genomes <- .getGenomeLevelMetadata(md)
   expect_null(.plotDrugYearHeatmap(md))
   expect_null(.plotResultsByYear(md))
-  expect_null(.plotMdr(genomes))
+  expect_null(.plotMDR(genomes))
   expect_null(.plotProfiles(genomes))
   expect_null(.plotCountryYear(genomes))
   expect_null(.plotIsolateBars(genomes, "country", "x", "y"))
 })
 
 test_that("year axis breaks stay inside the observed years", {
-  expect_equal(.yearBreaks(c(2014, 2016, 2022)), 2014:2022)
-  expect_lte(length(.yearBreaks(c(1950, 2024))), 16)
-  expect_true(all(.yearBreaks(c(1950, 2024)) >= 1950))
+  expect_equal(.getYearBreaks(c(2014, 2016, 2022)), 2014:2022)
+  expect_lte(length(.getYearBreaks(c(1950, 2024))), 16)
+  expect_true(all(.getYearBreaks(c(1950, 2024)) >= 1950))
 })
 
 test_that("empty metadata is an error", {
@@ -208,9 +208,9 @@ test_that("writeMetadataReports warns instead of failing the pipeline", {
   expect_true(any(grepl("Could not write", logged)))
 })
 
-test_that(".reportFilesMessage lists the reports, and is NULL when there are none", {
-  expect_null(.reportFilesMessage(character(0)))
-  msg <- .reportFilesMessage(c("/orb/amr_metadata_summary.md", "/orb/amRdata_exploratory_plots.pdf"))
+test_that(".formatReportFilesMessage lists the reports, and is NULL when there are none", {
+  expect_null(.formatReportFilesMessage(character(0)))
+  msg <- .formatReportFilesMessage(c("/orb/amr_metadata_summary.md", "/orb/amRdata_exploratory_plots.pdf"))
   expect_match(msg, "Metadata reports written to the ORB", fixed = TRUE)
   expect_match(msg, "/orb/amr_metadata_summary.md", fixed = TRUE)
   expect_match(msg, "/orb/amRdata_exploratory_plots.pdf", fixed = TRUE)

@@ -29,6 +29,8 @@
 \item{image}{Character.}
 
 \item{verbose}{Logical.}
+
+\item{container_config}{Resolved container settings.}
 }
 \value{
 A character vector containing the retrieved genome data.

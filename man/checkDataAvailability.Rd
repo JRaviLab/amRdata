@@ -22,7 +22,7 @@ checkDataAvailability(
 \arguments{
 \item{user_bacs}{Character vector. Mixed taxon IDs and/or species names.}
 
-\item{base_dir}{Character. Project root. Used by the legacy CLI path.
+\item{base_dir}{Character. Project root. Used by the CLI backend.
 Default \code{"."}.}
 
 \item{metadata_method}{Character. Metadata backend: \code{"api"} (default) or
@@ -67,7 +67,7 @@ feature-processing workflows.
 }
 \details{
 By default, genome IDs and metadata are resolved through the BV-BRC Data API.
-The legacy CLI path can be selected with \code{metadata_method = "cli"}.
+Select the command-line interface (CLI) with \code{metadata_method = "cli"}.
 }
 \examples{
 \dontrun{

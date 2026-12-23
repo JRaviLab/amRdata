@@ -18,14 +18,14 @@ test_that("default HMM preparation discovers a registered custom path without do
   fixture <- .createHMMERCacheFixture()
   on.exit(unlink(fixture$root, recursive = TRUE), add = TRUE)
   local_mocked_bindings(
-    .amr_bfc = function() fixture$bfc,
-    .defaultHmmerDbDir = function() fixture$default,
+    .bfc = function() fixture$bfc,
+    .getHMMERDBDir = function() fixture$default,
     .prepareContainerImages = function(config, ...) config,
-    .amr_download_file = function(...) stop("unexpected download"),
+    .downloadFile = function(...) stop("unexpected download"),
     .runContainerCommand = function(...) stop("unexpected hmmpress")
   )
   hmm <- .writeHMMERCacheFixture(file.path(fixture$root, "project"))
-  .amr_bfc_register_hmmer("AMRFinder", hmm)
+  .bfcRegisterHMMER("AMRFinder", hmm)
   log <- file.path(fixture$root, "preparation.log")
   result <- .prepareHmmerDatabases(databases = "AMRFinder", progress = FALSE,
     verbose = FALSE, log_path = log)$AMRFinder
@@ -34,23 +34,23 @@ test_that("default HMM preparation discovers a registered custom path without do
   expect_true(all(c("ga_seq", "tc_dom") %in% names(arrow::read_parquet(result$profiles))))
   expect_match(paste(readLines(log), collapse = "\n"), "Reusing AMRFinder.*BiocFileCache")
   expect_length(list.files(fixture$default, pattern = "\\.hmm$", recursive = TRUE), 0L)
-  expect_identical(.amr_bfc_find(fixture$bfc, "amR_hmmer_AMRFinder")$rpath[[1]], hmm)
+  expect_identical(.bfcFind(fixture$bfc, "amR_hmmer_AMRFinder")$rpath[[1]], hmm)
 })
 
 test_that("explicit directories do not silently use a registered database elsewhere", {
   fixture <- .createHMMERCacheFixture()
   on.exit(unlink(fixture$root, recursive = TRUE), add = TRUE)
   local_mocked_bindings(
-    .amr_bfc = function() fixture$bfc,
-    .defaultHmmerDbDir = function() fixture$default,
+    .bfc = function() fixture$bfc,
+    .getHMMERDBDir = function() fixture$default,
     .prepareContainerImages = function(config, ...) config,
-    .amr_download_file = function(url, destfile, progress, label, ...) {
+    .downloadFile = function(url, destfile, progress, label, ...) {
       expect_identical(label, "AMRFinder HMM database")
       stop("download into explicit directory")
     }
   )
   registered <- .writeHMMERCacheFixture(file.path(fixture$root, "registered"))
-  .amr_bfc_register_hmmer("AMRFinder", registered)
+  .bfcRegisterHMMER("AMRFinder", registered)
   explicit <- file.path(fixture$root, "explicit")
   expect_error(.prepareHmmerDatabases(explicit, databases = "AMRFinder", progress = FALSE,
     verbose = FALSE), "download into explicit directory")
@@ -65,14 +65,14 @@ test_that("a database already in the default directory takes precedence over the
   fixture <- .createHMMERCacheFixture()
   on.exit(unlink(fixture$root, recursive = TRUE), add = TRUE)
   local_mocked_bindings(
-    .amr_bfc = function() fixture$bfc,
-    .defaultHmmerDbDir = function() fixture$default,
+    .bfc = function() fixture$bfc,
+    .getHMMERDBDir = function() fixture$default,
     .prepareContainerImages = function(config, ...) config,
-    .amr_download_file = function(...) stop("unexpected download")
+    .downloadFile = function(...) stop("unexpected download")
   )
   registered <- .writeHMMERCacheFixture(file.path(fixture$root, "registered"))
   local <- .writeHMMERCacheFixture(file.path(fixture$default, "AMRFinder"))
-  .amr_bfc_register_hmmer("AMRFinder", registered)
+  .bfcRegisterHMMER("AMRFinder", registered)
   result <- .prepareHmmerDatabases(databases = "AMRFinder", progress = FALSE, verbose = FALSE)
   expect_identical(result$AMRFinder$hmm, local)
 })
@@ -81,13 +81,13 @@ test_that("stale, empty, and invalid BFC paths fall back to normal preparation",
   for (state in c("missing", "empty", "invalid")) {
     fixture <- .createHMMERCacheFixture()
     local_mocked_bindings(
-      .amr_bfc = function() fixture$bfc,
-      .defaultHmmerDbDir = function() fixture$default,
+      .bfc = function() fixture$bfc,
+      .getHMMERDBDir = function() fixture$default,
       .prepareContainerImages = function(config, ...) config,
-      .amr_download_file = function(...) stop("normal download fallback")
+      .downloadFile = function(...) stop("normal download fallback")
     )
     hmm <- .writeHMMERCacheFixture(file.path(fixture$root, "registered"))
-    .amr_bfc_register_hmmer("AMRFinder", hmm)
+    .bfcRegisterHMMER("AMRFinder", hmm)
     if (state == "missing") unlink(hmm)
     if (state == "empty") writeLines(character(), hmm)
     if (state == "invalid") writeLines("not an HMM database", hmm)
@@ -103,10 +103,10 @@ test_that("missing or stale indexes are rebuilt beside the registered HMM", {
     fixture <- .createHMMERCacheFixture()
     presses <- 0L
     local_mocked_bindings(
-      .amr_bfc = function() fixture$bfc,
-      .defaultHmmerDbDir = function() fixture$default,
+      .bfc = function() fixture$bfc,
+      .getHMMERDBDir = function() fixture$default,
       .prepareContainerImages = function(config, ...) config,
-      .amr_download_file = function(...) stop("unexpected download"),
+      .downloadFile = function(...) stop("unexpected download"),
       .runContainerCommand = function(config, args, ...) {
         expect_true(all(c("hmmpress", "-f") %in% args))
         presses <<- presses + 1L
@@ -115,7 +115,7 @@ test_that("missing or stale indexes are rebuilt beside the registered HMM", {
       }
     )
     hmm <- .writeHMMERCacheFixture(file.path(fixture$root, "registered"))
-    .amr_bfc_register_hmmer("AMRFinder", hmm)
+    .bfcRegisterHMMER("AMRFinder", hmm)
     if (state == "missing") unlink(paste0(hmm, ".h3m"))
     if (state == "stale") Sys.setFileTime(paste0(hmm, ".h3m"), Sys.time() - 120)
     result <- .prepareHmmerDatabases(databases = "AMRFinder", progress = FALSE, verbose = FALSE)
@@ -130,10 +130,10 @@ test_that("custom database URLs are not replaced by unrelated registered resourc
   fixture <- .createHMMERCacheFixture()
   on.exit(unlink(fixture$root, recursive = TRUE), add = TRUE)
   local_mocked_bindings(
-    .defaultHmmerDbDir = function() fixture$default,
+    .getHMMERDBDir = function() fixture$default,
     .prepareContainerImages = function(config, ...) config,
     .findRegisteredHMMERDatabase = function(...) stop("unexpected registry lookup"),
-    .amr_download_file = function(url, ...) stop(paste("requested source", url))
+    .downloadFile = function(url, ...) stop(paste("requested source", url))
   )
   expect_error(.prepareHmmerDatabases(databases = "Custom", hmmer_db_url = "https://example.invalid/custom.gz",
     progress = FALSE, verbose = FALSE), "requested source https://example.invalid/custom.gz", fixed = TRUE)
@@ -143,11 +143,11 @@ test_that("download labels identify resources even with verbose output disabled"
   fixture <- tempfile()
   on.exit(unlink(fixture), add = TRUE)
   local_mocked_bindings(req_perform = function(...) invisible(NULL), .package = "httr2")
-  expect_message(.amr_download_file("https://example.invalid/pfam.gz", tempfile(),
+  expect_message(.downloadFile("https://example.invalid/pfam.gz", tempfile(),
     progress = TRUE, label = "Pfam HMM database", log_path = fixture, verbose = FALSE),
     "Downloading Pfam HMM database")
   expect_match(paste(readLines(fixture), collapse = "\n"), "https://example.invalid/pfam.gz", fixed = TRUE)
-  expect_silent(.amr_download_file("https://example.invalid/cog.zip", tempfile(),
+  expect_silent(.downloadFile("https://example.invalid/cog.zip", tempfile(),
     progress = FALSE, label = "COG HMM database", log_path = fixture, verbose = FALSE))
   expect_match(paste(readLines(fixture), collapse = "\n"), "Downloading COG HMM database")
 })
@@ -158,9 +158,9 @@ test_that("DefenseCas reuses both registered components without downloading repo
   hits <- file.path(fixture$root, "hits")
   searches <- 0L
   local_mocked_bindings(
-    .amr_bfc = function() fixture$bfc,
+    .bfc = function() fixture$bfc,
     .prepareContainerImages = function(config, ...) config,
-    .amr_download_file = function(...) stop("unexpected repository download"),
+    .downloadFile = function(...) stop("unexpected repository download"),
     .runContainerCommand = function(config, args, ...) {
       expect_true("hmmsearch" %in% args)
       searches <<- searches + 1L
@@ -169,18 +169,18 @@ test_that("DefenseCas reuses both registered components without downloading repo
       0L
     },
     .parseHMMEROutput = function(...) tibble::tibble(protein = "protein1"),
-    .hmmerHits = function(x) x
+    .getHMMERHits = function(x) x
   )
   defense <- .writeHMMERCacheFixture(file.path(fixture$root, "shared"), "DefenseFinder")
   cas <- .writeHMMERCacheFixture(file.path(fixture$root, "shared"), "CasFinder")
-  .amr_bfc_register_hmmer("DefenseCas", defense, component = "DefenseFinder")
-  .amr_bfc_register_hmmer("DefenseCas", cas, component = "CasFinder")
+  .bfcRegisterHMMER("DefenseCas", defense, component = "DefenseFinder")
+  .bfcRegisterHMMER("DefenseCas", cas, component = "CasFinder")
   dir.create(file.path(fixture$root, "work"))
   db <- file.path(fixture$root, "work", "test.duckdb")
   con <- DBI::dbConnect(duckdb::duckdb(), db)
   DBI::dbWriteTable(con, "protein_cluster_seq", data.frame(name = "protein1", sequence = "MKTAYIAK"))
   DBI::dbDisconnect(con, shutdown = TRUE)
-  result <- .defenseHMMER(file.path(fixture$default, "DefenseCas"), duckdb_path = db,
+  result <- .searchDefenseCas(file.path(fixture$default, "DefenseCas"), duckdb_path = db,
     output_path = hits, threads = 1L, reuse_registered = TRUE, verbose = FALSE, progress = FALSE)
   expect_identical(result$databases$DefenseFinder$hmm, defense)
   expect_identical(result$databases$CasFinder$hmm, cas)

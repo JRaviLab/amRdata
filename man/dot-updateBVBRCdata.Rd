@@ -15,24 +15,14 @@
 )
 }
 \arguments{
-\item{base_dir}{Character. Project root. Retained for compatibility with the
-overall amRdata workflow; the cache itself is managed by BiocFileCache.}
+\item{base_dir}{Character. Project root. BiocFileCache manages the cache
+location independently of this directory.}
 
 \item{max_age_days}{Integer. Refresh the table if older than this many days. Default: 30.}
 
-\item{image}{Character. Docker image used by \code{.fetchBVBRCdata()}. Default: \code{"danylmb/bvbrc:5.3"}.}
+\item{image}{Character. Docker image used by \code{.fetchBVBRCData()}. Default: \code{"danylmb/bvbrc:5.3"}.}
 
 \item{verbose}{Logical. If TRUE, prints informative messages. Default: TRUE.}
-
-\item{container_backend}{Container runtime: \code{"auto"}, \code{"docker"},
-\code{"apptainer"}, or \code{"singularity"}. Automatic selection prompts when both
-Docker and Apptainer/Singularity are available; batch jobs must choose explicitly.}
-
-\item{container_images}{Optional named character vector of image overrides.
-Names may be \code{bvbrc}, \code{panaroo}, \code{cdhit}, \code{hmmer}, or exact image references.
-Apptainer/Singularity also accept local \code{.sif} paths.}
-
-\item{container_cache}{Directory for persistent, reusable SIF images.}
 }
 \value{
 A tibble containing BV-BRC bacterial genome metadata.
